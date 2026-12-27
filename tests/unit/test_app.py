@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import re
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -8,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chargeontheroad import theme, vehicle, weather
-from chargeontheroad.app import create_app
+from chargeontheroad.app import STATIC, create_app
 from chargeontheroad.config import Settings
 from chargeontheroad.sources import amenities
 from chargeontheroad.sources.france import Group, Site
@@ -326,6 +327,18 @@ def test_the_map_opens_the_page_to_google_only(tmp_path, outside):
 
 def test_says_how_many_points_are_free(client, outside):
     assert client.post("/api/status", json={"ids": ["early", "unknown"]}).json() == {"status": {}}
+
+
+def test_every_choice_of_the_page_is_wired():
+    page, script = ((STATIC / name).read_text() for name in ("index.html", "app.js"))
+    choices = re.findall(r'class="(?:segmented|sort)[^"]*" id="([\w-]+)"', page)
+
+    assert {"views", "sorts", "themes"} <= set(choices)
+    assert [name for name in choices if f'pressed("{name}"' not in script] == []
+
+
+def test_what_is_around_does_not_need_a_trip(client):
+    assert client.post("/api/amenities", json={"ids": ["unknown"]}).json() == {"amenities": {}}
 
 
 def test_every_file_kept_offline_exists(client):

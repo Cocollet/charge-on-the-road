@@ -59,7 +59,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .hint { padding: 8px 16px; font-size: 13px; color: var(--cc-warn); }
 .list-top { position: sticky; top: 0; z-index: 1; padding-left: 16px; background: var(--cc-bg); border-bottom: 1px solid var(--cc-line); }
 .list-head { display: flex; align-items: center; min-height: 44px; font-size: 13px; color: var(--cc-text-muted); }
-.list-head > :first-child { flex: 1; }
+.list-head > #list-count { flex: 1; }
+#stop-in { margin-right: auto !important; padding-left: 0 !important; text-align: left !important; text-align-last: left !important; font-size: 13px; color: var(--cc-text); }
 .list-top input { width: calc(100% - 16px); height: 44px; margin-bottom: 8px; padding: 0 14px; border: 1px solid var(--cc-line-strong); border-radius: 12px; background: var(--cc-surface); font-size: 16px; }
 .sort button { min-height: 44px; padding: 0 8px; font-weight: 600; color: var(--cc-text-muted); }
 .sort [aria-pressed="true"] { color: var(--cc-amber); }
@@ -71,9 +72,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .stops .place { font-size: 14px; color: var(--cc-text-soft); }
 .stops .info { font-size: 13px; color: var(--cc-text-muted); }
 .stops .planned { margin-right: 6px; }
+.stops .extra { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 9px; background: var(--cc-warn-bg); color: var(--cc-warn); font-weight: 600; white-space: nowrap; }
+.detail .plan-note.more { color: var(--cc-warn); font-weight: 600; }
 .stops .icons { display: inline-flex; gap: 5px; margin-left: 8px; vertical-align: -3px; white-space: nowrap; }
 .stops .icons svg { width: 15px; height: 15px; }
-.stops .open { background: var(--cc-surface); }
+.stops .open, .stops .open .head:hover { background: var(--cc-surface) !important; }
 .low, .bad { color: var(--cc-down); }
 .after, .unknown { color: var(--cc-text-muted); }
 .cheap { color: var(--cc-amber); }
@@ -154,8 +157,8 @@ input[type="range"] { width: 100%; height: 44px; margin: 0; accent-color: var(--
 .option { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; margin-top: 6px; font-size: 14px; }
 .option > span:last-child { display: flex; align-items: center; gap: 4px; }
 .option output { font-weight: 600; white-space: nowrap; }
-.option select { max-width: 60vw; height: 40px; padding: 0 20px 0 6px; border: 0; background: linear-gradient(45deg, transparent 50%, var(--cc-text-muted) 50%) right 7px center / 5px 5px no-repeat, linear-gradient(-45deg, transparent 50%, var(--cc-text-muted) 50%) right 2px center / 5px 5px no-repeat; font-weight: 600; text-align: right; text-align-last: right; appearance: none; cursor: pointer; }
-.option select option { background: var(--cc-surface); color: var(--cc-text); }
+.option select, #stop-in { max-width: 60vw; height: 40px; padding: 0 20px 0 6px; border: 0; background: linear-gradient(45deg, transparent 50%, var(--cc-text-muted) 50%) right 7px center / 5px 5px no-repeat, linear-gradient(-45deg, transparent 50%, var(--cc-text-muted) 50%) right 2px center / 5px 5px no-repeat; font-weight: 600; text-align: right; text-align-last: right; appearance: none; cursor: pointer; }
+.option select option, #stop-in option { background: var(--cc-surface); color: var(--cc-text); }
 .option select:last-child, .option select:has(+ [hidden]) { margin-right: -2px; }
 .search-dialog, .settings, .list { overflow-x: hidden; scrollbar-width: thin; }
 .marked { position: relative; padding-bottom: 22px; }

@@ -277,13 +277,10 @@ def create_app(
             return {"status": demo.status(sites)}
         return {"status": await availability.of(sites, query.minPowerKw)}
 
-    @app.post("/api/trip/{trip_id}/{index}/amenities")
-    async def route_amenities(trip_id: str, index: int, query: SitesRequest) -> dict:
-        planned = trips.get(trip_id, index)
-        if planned is None:
-            return JSONResponse({"error": "Trajet à recalculer."}, status_code=404)
-        wanted = set(query.ids)
-        sites = [c.site for c in planned.candidates[index] if c.site.id in wanted]
+    @app.post("/api/amenities")
+    async def places_around(query: SitesRequest) -> dict:
+        """What there is around these chargers."""
+        sites = [site for _, site in store.sites(query.ids)]
         return {"amenities": demo.amenities(sites) if settings.demo else await amenities.around(sites)}
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
