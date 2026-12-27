@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from chargeontheroad.tariffs import Price, price_at, price_in_text
+from chargeontheroad.tariffs import Fee, Price, price_at, price_in_text, schedule
 
 MONDAY_NOON = datetime(2027, 1, 4, 12, 0)
 MONDAY_NIGHT = datetime(2027, 1, 4, 23, 30)
@@ -49,11 +49,40 @@ def test_unknown_session_conditions_give_the_highest_possible_price():
 
 
 def test_flags_other_fees_and_ignores_free_ones():
-    paid = tariff(element(), element("PARKING_TIME", 10, min_duration=2700), tax_included="YES")
+    paid = tariff(
+        element(),
+        element("PARKING_TIME", 10, min_duration=2700),
+        element("CONGESTION_TIME", 30, min_vehicle_soc=80, min_congestion_threshold=85),
+        tax_included="YES",
+    )
     free = tariff(element(), element("PARKING_TIME", 0), tax_included="YES")
 
-    assert price_at(paid, MONDAY_NOON).extra_fees
-    assert not price_at(free, MONDAY_NOON).extra_fees
+    assert price_at(paid, MONDAY_NOON).fees == (Fee("parking", 10, 45), Fee("busy", 30, from_percent=80))
+    assert price_at(free, MONDAY_NOON).fees == ()
+
+
+def test_the_price_changes_with_the_hour():
+    night = tariff(
+        element(price=0.22, start_time="00:00", end_time="04:00"),
+        element(price=0.59, start_time="10:00", end_time="20:00"),
+        element(price=0.31),
+        tax_included="YES",
+    )
+    found = schedule(night, MONDAY_NOON, 24)
+
+    assert [(m.hour, p.per_kwh) for m, p in found] == [
+        (12, 0.59),
+        (20, 0.31),
+        (0, 0.22),
+        (4, 0.31),
+        (10, 0.59),
+    ]
+
+
+def test_swiss_prices_stay_in_francs():
+    elements = [{"price_components": [{"type": "ENERGY", "price": 0.5}]}]  # Swiss VAT when none is given
+    price = price_at({"currency": "CHF", "elements": elements}, MONDAY_NOON)
+    assert (price.per_kwh, price.currency) == (0.54, "CHF")
 
 
 @pytest.mark.parametrize(
@@ -62,7 +91,7 @@ def test_flags_other_fees_and_ignores_free_ones():
         tariff(element("TIME", 5)),
         tariff(element(price=45)),
         tariff(element(reservation="RESERVATION")),
-        {**tariff(element()), "currency": "CHF"},
+        {**tariff(element()), "currency": "PLN"},
         {},
     ],
 )

@@ -35,7 +35,7 @@ NETWORKS = (
     "Izivia", "Allego", "Atlante", "Driveco", "bp pulse", "Avia Volt", "Carrefour", "Lidl", "Leclerc",
     "Shell Recharge", "Zunder", "Kallista", "Mobilize", "Bump", "Stations-e", "Chargepoint", "IECharge",
     "EVzen", "e-Vadea", "Milence", "Dream Energy", "Plenitude", "Sowatt", "Qovoltis", "Plug Inn", "R3",
-    "Greenspot", "e-Totem", "Zetra", "Yusco",
+    "Citeos", "Greenspot", "e-Totem", "Zetra", "Yusco",
 )  # fmt: skip
 
 
@@ -47,6 +47,7 @@ class Group:
     count: int = 0
     tariff_id: str | None = None
     text_price: float | None = None
+    points: list[str] = field(default_factory=list)  # their ids, to look up which ones are free
 
 
 @dataclass
@@ -57,6 +58,7 @@ class Site:
     lat: float
     lng: float
     groups: list[Group] = field(default_factory=list)
+    town: str = ""
 
 
 @dataclass
@@ -128,13 +130,19 @@ def parse_points(rows: Iterable[dict], tariffs: Tariffs) -> list[Site]:
         site_id = (row.get("id_station_itinerance") or "").strip() or point_id
         station = _clean(row.get("nom_station"))
         network = network_name(row.get("nom_enseigne"), row.get("nom_operateur"), station)
-        sites.setdefault(site_id, Site(site_id, place_name(station, network), network, lat, lng))
+        town = town_name(row.get("adresse_station"))
+        if site_id not in sites:
+            name = place_name(station, network, town)
+            sites[site_id] = Site(site_id, name, network, lat, lng, [], town)
         tariff_id = tariffs.by_point.get(point_id)
         text_price = None
         if tariff_id is None:
             text_price = 0.0 if _true(row.get("gratuit")) else price_in_text(row.get("tarification"))
         key = (power, tariff_id, text_price)
-        groups[site_id].setdefault(key, Group(power, 0, tariff_id, text_price)).count += 1
+        group = groups[site_id].setdefault(key, Group(power, 0, tariff_id, text_price))
+        if point_id not in group.points:
+            group.points.append(point_id)
+            group.count += 1
     for site_id, site in sites.items():
         site.groups = list(groups[site_id].values())
     return merge_sites(list(sites.values()))
@@ -171,9 +179,35 @@ def merge_sites(sites: list[Site]) -> list[Site]:
             )
             if same:
                 same.count += group.count
+                same.points += group.points
             else:
                 twin.groups.append(group)
-    return merged
+    return drop_twins(merged)
+
+
+def drop_twins(sites: list[Site]) -> list[Site]:
+    """The same chargers declared by two companies: same name, same place. The one that says most is kept."""
+
+    def worth(site: Site) -> tuple[bool, int]:
+        priced = any(g.tariff_id is not None or g.text_price is not None for g in site.groups)
+        return priced, sum(g.count for g in site.groups)
+
+    kept: dict[tuple, list[Site]] = defaultdict(list)
+    dropped: set[int] = set()
+    for site in sites:
+        key = _key(site.name)
+        if len(key) < 5 or key == _key(site.network) or key == _key(site.town):
+            continue  # says nothing about the place
+        twins = kept[(key, _key(site.town))]
+        twin = next((t for t in twins if distance_m((t.lat, t.lng), (site.lat, site.lng)) <= 150), None)
+        if twin is None:
+            twins.append(site)
+        elif worth(site) > worth(twin):
+            dropped.add(id(twin))
+            twins[twins.index(twin)] = site
+        else:
+            dropped.add(id(site))
+    return [s for s in sites if id(s) not in dropped]
 
 
 def network_name(brand: str | None, operator: str | None, station: str = "") -> str:
@@ -197,15 +231,42 @@ def network_name(brand: str | None, operator: str | None, station: str = "") -> 
     return values[0].split("|")[0].strip() if values else "Réseau inconnu"
 
 
-def place_name(station: str, network: str) -> str:
-    """« IONITY GmbH IONITY BRUMATH » -> « Brumath »: the network is shown next to it."""
-    name = station.split("/")[0] if re.search(r"/[0-9a-f-]{8,}$", station) else station
-    lead = re.compile(
-        rf"^(?:{re.escape(network)}|gmbh|sas|france|charging)(?![^\W_])[\s,:|–-]*", re.IGNORECASE
-    )
+def town_name(address: str | None) -> str:
+    """« 71 rue de Mulhouse, 68790 Morschwiller-le-Bas » -> « Morschwiller-le-Bas »."""
+    found = re.search(r"\b\d{5}\s+([^,\d]{2,60})", _clean(address))
+    if not found:
+        return ""
+    return _calm(re.sub(r"\s*\(?france\)?\s*$", "", found[1], flags=re.IGNORECASE).strip(" -"))
+
+
+def place_name(station: str, network: str, town: str = "") -> str:
+    """« Fast - McDonald's - Delle » -> « McDonald's, Delle »: the network is shown apart."""
+    name = station.split("/")[0] if re.search(r"/[0-9a-f-]{6,}$", station) else station
+    lead = re.compile(rf"^(?:{re.escape(network)}|gmbh|sas|cpo|charging)(?![^\W_])[\s,:|–-]*", re.IGNORECASE)
     while (shorter := lead.sub("", name, count=1)) != name:
         name = shorter
-    return re.sub(r"[^\W\d_]{4,}", lambda m: m[0].capitalize() if m[0].isupper() else m[0], name) or network
+    parts = []
+    for part in re.split(r"\s+[-–|]+\s+|\s*[,|]\s*|(?<=\w)-\s+", name):
+        part = part.strip(" -–")
+        # Codes of the operator, the country, the network again, the town (added at the end)
+        if not part or re.fullmatch(r"(?:fast|max|france|\d+|[A-Z]{3,}_?\d+)", part, re.IGNORECASE):
+            continue
+        # « LFR1866EVCP03 » only means something to the operator
+        if " " not in part and len(re.findall(r"\d", part)) >= 4:
+            continue
+        if _key(part) in (_key(network), _key(town)) or part in parts:
+            continue
+        parts.append(_calm(part))
+    if town and not any(_key(town) in _key(part) for part in parts):
+        parts.append(town)
+    return ", ".join(parts) or network
+
+
+def _calm(text: str) -> str:
+    """No shouting: « RUE DU CHÊNE » -> « Rue du Chêne »."""
+    text = re.sub(r"[^\W\d_]{4,}", lambda m: m[0].capitalize() if m[0].isupper() else m[0], text)
+    text = re.sub(r"^(?:LE|LA|LES|DU|DE|DES)(?=\s)", lambda m: m[0].capitalize(), text)
+    return re.sub(r"(?<=\s)(?:DE|DU|DES|LA|LE|LES|ET|EN|SUR|AU)(?=\s)", lambda m: m[0].lower(), text)
 
 
 def coverage(sites: list[Site]) -> dict[str, Counter]:

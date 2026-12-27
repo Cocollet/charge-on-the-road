@@ -16,7 +16,8 @@ from .sources.service_areas import Box
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
-    source TEXT, id TEXT, name TEXT, network TEXT, lat REAL, lng REAL, groups TEXT, PRIMARY KEY (source, id));
+    source TEXT, id TEXT, name TEXT, network TEXT, lat REAL, lng REAL, groups TEXT,
+    town TEXT DEFAULT '', PRIMARY KEY (source, id));
 CREATE INDEX IF NOT EXISTS sites_position ON sites (lat, lng);
 CREATE TABLE IF NOT EXISTS tariffs (source TEXT, id TEXT, tariff TEXT, PRIMARY KEY (source, id));
 CREATE TABLE IF NOT EXISTS service_areas (south REAL, west REAL, north REAL, east REAL);
@@ -33,6 +34,8 @@ class Store:
         with closing(self._connect()) as db, db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            if "town" not in {row["name"] for row in db.execute("PRAGMA table_info(sites)")}:
+                db.execute("ALTER TABLE sites ADD COLUMN town TEXT DEFAULT ''")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=30)
@@ -45,9 +48,12 @@ class Store:
             db.execute("DELETE FROM sites WHERE source = ?", (source,))
             db.execute("DELETE FROM tariffs WHERE source = ?", (source,))
             db.executemany(
-                "INSERT INTO sites VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO sites VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    (source, s.id, s.name, s.network, s.lat, s.lng, json.dumps([asdict(g) for g in s.groups]))
+                    (
+                        *(source, s.id, s.name, s.network, s.lat, s.lng),
+                        *(json.dumps([asdict(g) for g in s.groups]), s.town),
+                    )
                     for s in sites
                 ),
             )
@@ -69,20 +75,12 @@ class Store:
                 "SELECT * FROM sites WHERE lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?",
                 (south, north, west, east),
             ).fetchall()
-        return [
-            (
-                r["source"],
-                Site(
-                    r["id"],
-                    r["name"],
-                    r["network"],
-                    r["lat"],
-                    r["lng"],
-                    [Group(**g) for g in json.loads(r["groups"])],
-                ),
-            )
-            for r in rows
-        ]
+        return [(r["source"], _site(r)) for r in rows]
+
+    def sites(self, ids: Iterable[str]) -> list[tuple[str, Site]]:
+        with closing(self._connect()) as db:
+            rows = [db.execute("SELECT * FROM sites WHERE id = ?", (i,)).fetchone() for i in ids]
+        return [(r["source"], _site(r)) for r in rows if r]
 
     def tariff(self, source: str, tariff_id: str) -> dict | None:
         with closing(self._connect()) as db:
@@ -123,3 +121,8 @@ class Store:
     @staticmethod
     def _touch(db: sqlite3.Connection, source: str) -> None:
         db.execute("INSERT OR REPLACE INTO updates VALUES (?, ?)", (source, datetime.now(UTC).isoformat()))
+
+
+def _site(row: sqlite3.Row) -> Site:
+    groups = [Group(**g) for g in json.loads(row["groups"])]
+    return Site(row["id"], row["name"], row["network"], row["lat"], row["lng"], groups, row["town"] or "")

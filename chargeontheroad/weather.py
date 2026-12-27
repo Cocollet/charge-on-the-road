@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import httpx
 
 URL = "https://api.open-meteo.com/v1/forecast"
@@ -10,14 +12,23 @@ COLD_C, MILD_C = 5.0, 20.0
 COLD_PER_100KM, MILD_PER_100KM = 29.0, 23.0  # battery percent, large electric SUV on the motorway
 
 
-async def temperature(client: httpx.AsyncClient, lat: float, lng: float) -> float | None:
+async def temperature(
+    client: httpx.AsyncClient, lat: float, lng: float, when: datetime | None = None
+) -> float | None:
+    """Now, or forecast for a departure in the coming days."""
     # rounded to about 10 km: the exact position is nobody's business
-    params = {"latitude": round(lat, 1), "longitude": round(lng, 1), "current": "temperature_2m"}
+    params = {"latitude": round(lat, 1), "longitude": round(lng, 1)}
+    if when is None:
+        params["current"] = "temperature_2m"
+    else:
+        hour = when.astimezone(UTC).strftime("%Y-%m-%dT%H:00")
+        params |= {"hourly": "temperature_2m", "start_hour": hour, "end_hour": hour}
     try:
         response = await client.get(URL, params=params, timeout=5)
         response.raise_for_status()
-        value = response.json()["current"]["temperature_2m"]
-    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        answer = response.json()
+        value = answer["hourly"]["temperature_2m"][0] if when else answer["current"]["temperature_2m"]
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
         return None
     return float(value) if isinstance(value, int | float) else None
 

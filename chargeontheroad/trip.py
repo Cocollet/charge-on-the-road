@@ -7,26 +7,29 @@ import re
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from .cities import name_routes
 from .geo import Point, bearing, distance_m
 from .google import Google, GoogleError, Route
-from .sources.france import Site
+from .sources.france import Group, Site
+from .sources.switzerland import RATE_ID
 from .store import Store
-from .tariffs import Price, price_at
+from .tariffs import Price, schedule
 
 CORRIDOR_M = 2500  # further from the route, a stop costs more than a few minutes
 SEGMENT_M = 5000  # detours are measured between fixed points of the route, shared by neighbouring chargers
 MARGIN_M = 3000  # least distance between those points and the charger
 CACHE_SECONDS = 6 * 3600
 PARALLEL_REQUESTS = 20
-MAX_NEW_DETOURS = 150  # per calculation, nearest first; the rest keeps its estimate
+MAX_NEW_DETOURS = 60  # per request
 SUSPECT_S = 240  # a charger along the motorway should not cost more: measured a second time
 BESIDE_M = 300
 AREA_NAME = re.compile(r"\baire\s+(d[eu']|des|sur|autoroute)|\bairede", re.IGNORECASE)
 PARIS = ZoneInfo("Europe/Paris")
 KEPT_TRIPS = 20
+EUROS_PER_FRANC = 1.07  # when the rate of the day is not known
 
 
 @dataclass(frozen=True)
@@ -52,11 +55,14 @@ class Stop:
     lng: float
     along_m: float
     detour_seconds: float
+    estimate_seconds: float
     measured: bool
     power_kw: float
     points: int
     on_service_area: bool
-    price: Price | None
+    prices: list[tuple[datetime, Price | None]]  # from the departure on, one line per change
+    town: str = ""
+    euros: float = 1.0  # what one unit of the currency of the price is worth
 
 
 @dataclass
@@ -66,7 +72,8 @@ class Planned:
     routes: list[Route]
     candidates: list[list[Candidate]]
     min_power_kw: float
-    now: datetime
+    start: datetime
+    names: list[str]
 
 
 class DetourCache:
@@ -104,18 +111,19 @@ class Trips:
         return planned if planned and 0 <= index < len(planned.routes) else None
 
 
-def prepare(routes: list[Route], store: Store, min_power_kw: float, now: datetime) -> Planned:
-    return Planned(routes, [near_route(r, store, min_power_kw) for r in routes], min_power_kw, now)
+def prepare(routes: list[Route], store: Store, min_power_kw: float, start: datetime) -> Planned:
+    found = [near_route(r, store, min_power_kw) for r in routes]
+    return Planned(routes, found, min_power_kw, start, name_routes([r.line for r in routes]))
 
 
 def stops(planned: Planned, index: int, store: Store, cache: DetourCache) -> list[Stop]:
     """Every charger along the route, in the order they are met, whatever its detour: the phone filters."""
     route, found = planned.routes[index], []
+    book = PriceBook(store, planned)
     for c in planned.candidates[index]:
         measured = cache.get((c.site.id, *_direction(route, c.along_m)))
         detour = c.estimate_s if measured is None else measured
         groups = [g for g in c.site.groups if g.power_kw >= planned.min_power_kw]
-        arrival = planned.now + timedelta(seconds=route.seconds_at(c.along_m) + detour / 2)
         found.append(
             Stop(
                 id=c.site.id,
@@ -125,11 +133,14 @@ def stops(planned: Planned, index: int, store: Store, cache: DetourCache) -> lis
                 lng=c.site.lng,
                 along_m=c.along_m,
                 detour_seconds=detour,
+                estimate_seconds=c.estimate_s,
                 measured=measured is not None,
                 power_kw=max(g.power_kw for g in groups),
                 points=sum(g.count for g in groups),
                 on_service_area=c.on_service_area,
-                price=site_price(store, c.source, c.site, planned.min_power_kw, arrival),
+                prices=book.of(c.source, c.site),
+                town=c.site.town,
+                euros=book.franc if c.source == "switzerland" else 1.0,
             )
         )
     return found
@@ -151,27 +162,51 @@ def near_route(route: Route, store: Store, min_power_kw: float) -> list[Candidat
     return sorted(found, key=lambda c: c.along_m)
 
 
-def site_price(store: Store, source: str, site: Site, min_power_kw: float, arrival: datetime) -> Price | None:
-    """Price of most of the points powerful enough; the dearer one when they are as many."""
-    counts: dict[Price, int] = {}
-    local = arrival.astimezone(PARIS)
-    for group in site.groups:
-        if group.power_kw < min_power_kw:
-            continue
-        price = None
-        if group.tariff_id is not None:
-            tariff = store.tariff(source, group.tariff_id)
-            price = price_at(tariff, local) if tariff else None
-        elif group.text_price is not None:
-            price = Price(group.text_price)
-        if price is not None:
-            counts[price] = counts.get(price, 0) + group.count
-    return max(counts, key=lambda p: (counts[p], p.per_kwh)) if counts else None
+class PriceBook:
+    """Prices of the sites of one trip: many share the same tariff, read once."""
+
+    def __init__(self, store: Store, planned: Planned):
+        self._store = store
+        self._start = planned.start.astimezone(PARIS)
+        self._hours = 24 + int(max(r.seconds for r in planned.routes) // 3600)
+        self._min_power_kw = planned.min_power_kw
+        self._schedules: dict[tuple, list[tuple[datetime, Price | None]]] = {}
+        self.franc = (store.tariff("switzerland", RATE_ID) or {}).get("rate") or EUROS_PER_FRANC
+
+    def of(self, source: str, site: Site) -> list[tuple[datetime, Price | None]]:
+        """At any time, the price of most of the points powerful enough; the dearer one if as many."""
+        groups = [g for g in site.groups if g.power_kw >= self._min_power_kw]
+        lines = [(self._schedule(source, g), g.count) for g in groups]
+        result: list[tuple[datetime, Price | None]] = []
+        for moment in sorted({m for line, _ in lines for m, _ in line}):
+            counts: dict[Price, int] = {}
+            for line, points in lines:
+                price = next((p for m, p in reversed(line) if m <= moment), None)
+                if price is not None:
+                    counts[price] = counts.get(price, 0) + points
+            best = max(counts, key=lambda p: (counts[p], p.per_kwh)) if counts else None
+            if not result or result[-1][1] != best:
+                result.append((moment, best))
+        return result
+
+    def _schedule(self, source: str, group: Group) -> list[tuple[datetime, Price | None]]:
+        if group.tariff_id is None:
+            price = Price(group.text_price) if group.text_price is not None else None
+            return [(self._start, price)]
+        key = (source, group.tariff_id)
+        if key not in self._schedules:
+            tariff = self._store.tariff(source, group.tariff_id)
+            found = schedule(tariff, self._start, self._hours) if tariff else [(self._start, None)]
+            self._schedules[key] = found
+        return self._schedules[key]
 
 
-async def measure_detours(planned: Planned, index: int, google: Google, cache: DetourCache) -> None:
-    """Extra driving time for each charger, kept in the cache. One on the other side of the motorway
-    shows by itself: reaching it means going on to the next exit and back."""
+async def measure_detours(
+    planned: Planned, index: int, ids: list[str], google: Google, cache: DetourCache
+) -> str | None:
+    """Extra driving time for these chargers, kept in the cache; the reason if Google stopped answering.
+    One on the other side of the motorway shows by itself: reaching it means going on to the next exit
+    and back."""
     route = planned.routes[index]
     slots = asyncio.Semaphore(PARALLEL_REQUESTS)
     directs: dict[tuple, asyncio.Task] = {}
@@ -216,13 +251,13 @@ async def measure_detours(planned: Planned, index: int, google: Google, cache: D
         cache.put(key, max(0.0, via - without))
 
     tasks = []
+    wanted = set(ids)
     for c in planned.candidates[index]:
         key = (c.site.id, *_direction(route, c.along_m))
-        if cache.get(key) is None and len(tasks) < MAX_NEW_DETOURS:
+        if c.site.id in wanted and cache.get(key) is None and len(tasks) < MAX_NEW_DETOURS:
             tasks.append(measure(c, key))
     await asyncio.gather(*tasks)
-    if errors and len(errors) >= len(tasks):
-        raise errors[0]
+    return str(errors[0]) if errors else None
 
 
 def _direction(route: Route, along_m: float) -> tuple[int]:

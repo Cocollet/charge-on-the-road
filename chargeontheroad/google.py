@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import httpx
 
@@ -20,10 +22,11 @@ REFUSALS = {
     "API_KEY_IP_ADDRESS_BLOCKED": "La clé Google refuse l’adresse IP du serveur.",
     "API_KEY_HTTP_REFERRER_BLOCKED": "La clé Google est limitée à des sites web, pas à un serveur.",
     "BILLING_DISABLED": "La facturation n’est pas activée sur le projet Google.",
-    "RATE_LIMIT_EXCEEDED": "Quota Google atteint.",
+    "RATE_LIMIT_EXCEEDED": "Quota Google atteint pour aujourd’hui.",
 }
 
 ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
+PAUSE_S = 600  # once the daily quota is reached, detours wait: no point in asking again each time
 PLACES_URL = "https://places.googleapis.com/v1/places:autocomplete"
 
 
@@ -64,9 +67,12 @@ class Google:
         self._store = store
         self._max_traffic = max_traffic
         self._max_basic = max_basic
+        self._paused_until = 0.0
 
-    async def routes(self, origin: dict, destination: dict, heading: int | None = None) -> list[Route]:
-        """Up to three routes with traffic, the one Google prefers first.
+    async def routes(
+        self, origin: dict, destination: dict, heading: int | None = None, departure: datetime | None = None
+    ) -> list[Route]:
+        """Up to three routes with traffic, now or at the departure time, the one Google prefers first.
         Both ends: {"placeId": …} or {"lat": …, "lng": …}."""
         start = _end(origin)
         if heading is not None and "location" in start:
@@ -79,6 +85,8 @@ class Google:
             "computeAlternativeRoutes": True,
             "languageCode": "fr",
         }
+        if departure:
+            body["departureTime"] = departure.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         fields = (
             "routes.duration,routes.description,routes.polyline.encodedPolyline,"
             "routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration"
@@ -94,6 +102,8 @@ class Google:
     ) -> float | None:
         """Driving time start → end, through the stop if any, without traffic; None if there is no route.
         `stopover` places the stop on a road where a car can stop, never on the motorway itself."""
+        if time.monotonic() < self._paused_until:
+            raise GoogleError(REFUSALS["RATE_LIMIT_EXCEEDED"])
         waypoint = _waypoint(stop) if stop else None
         if waypoint and stopover:
             waypoint["vehicleStopover"] = True
@@ -146,6 +156,8 @@ class Google:
             log.warning(
                 "google refused a %s request: %s %s", kind, response.status_code, reason or "no reason"
             )
+            if reason == "RATE_LIMIT_EXCEEDED" and kind != "places":
+                self._paused_until = time.monotonic() + PAUSE_S
             raise GoogleError(REFUSALS.get(reason) or f"Google a refusé la demande ({response.status_code}).")
         return response.json()
 

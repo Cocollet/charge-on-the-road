@@ -10,13 +10,13 @@ import httpx
 
 from . import theme
 from .config import Settings
-from .sources import france, service_areas
+from .sources import france, service_areas, switzerland
 from .store import Store
 
 log = logging.getLogger(__name__)
 
 RETRY = timedelta(hours=1)
-READING = 2  # raise it when the files are read differently: the data is then read again at the next start
+READING = 3  # raise it when the files are read differently: the data is then read again at the next start
 AGENT = "charge-on-the-road (+https://github.com/Cocollet/charge-on-the-road)"
 
 
@@ -38,6 +38,7 @@ class Updater:
         now = datetime.now(UTC)
         jobs = [
             ("france", timedelta(hours=20), self._france),
+            ("switzerland", timedelta(hours=20), self._switzerland),
             ("service_areas", timedelta(days=7), self._service_areas),
         ]
         done = True
@@ -85,6 +86,16 @@ class Updater:
         log.info(
             "france, most points without a price: %s", {n: c["points"] - c["priced"] for n, c in missing}
         )
+
+    def _switzerland(self, client: httpx.Client) -> None:
+        sites, tariffs = switzerland.download(client, datetime.now(UTC))
+        self._store.replace_sites("switzerland", sites, tariffs)
+        groups = [g for s in sites for g in s.groups]
+        priced = sum(g.count for g in groups if g.tariff_id)
+        points = sum(g.count for g in groups)
+        rate = tariffs.get(switzerland.RATE_ID)
+        log.info("switzerland: %d sites, %d of %d points with a tariff", len(sites), priced, points)
+        log.info("switzerland, points per network: %s, rate: %s", switzerland.coverage(sites), rate)
 
     def _service_areas(self, client: httpx.Client) -> None:
         self._store.replace_service_areas(service_areas.download(client))

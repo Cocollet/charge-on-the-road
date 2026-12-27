@@ -7,11 +7,13 @@ from chargeontheroad.sources.france import (
     Group,
     Site,
     coverage,
+    drop_twins,
     merge_sites,
     network_name,
     parse_points,
     parse_tariffs,
     place_name,
+    town_name,
 )
 
 NOW = datetime(2027, 1, 4, tzinfo=UTC)
@@ -129,7 +131,7 @@ def test_a_brand_that_is_the_name_of_the_station_gives_way_to_the_operator():
     [
         ("IONITY GmbH IONITY BRUMATH", "Ionity", "Brumath"),
         ("EVzen - Sainte-Croix, Ste Croix", "EVzen", "Sainte-Croix, Ste Croix"),
-        ("RELAIS DU BOIS", "TotalEnergies", "Relais DU Bois"),
+        ("RELAIS DU BOIS", "TotalEnergies", "Relais du Bois"),
         ("Electraville", "Electra", "Electraville"),
         ("Tesla", "Tesla", "Tesla"),
         ("Réseau/83989879-7b90", "Réseau", "Réseau"),
@@ -137,3 +139,32 @@ def test_a_brand_that_is_the_name_of_the_station_gives_way_to_the_operator():
 )
 def test_place_names(station, network, name):
     assert place_name(station, network) == name
+
+
+@pytest.mark.parametrize(
+    ("station", "network", "address", "name"),
+    [
+        ("Fast - Le Snack - Exempleville", "Izivia", "Rue X 90100 Exempleville", "Le Snack, Exempleville"),
+        (
+            "SIED70 - LE BOURG - Rue du Chêne",
+            "Citeos",
+            "Rue du Chêne 70400 LE BOURG",
+            "Rue du Chêne, Le Bourg",
+        ),
+        ("Le Bourg, France", "Tesla", "1 Rue X, 25300 Le Bourg", "Le Bourg"),
+        ("LFR1866EVCP03", "Lidl", "2 rue Y 25300 Le Bourg", "Le Bourg"),
+        ("Aire du Test", "Ionity", "A1", "Aire du Test"),
+    ],
+)
+def test_place_names_with_the_town(station, network, address, name):
+    assert place_name(station, network, town_name(address)) == name
+
+
+def test_the_same_chargers_declared_twice_are_shown_once():
+    def site(identifier, network, price, name="Casino Exempleville", lat=46.0):
+        return Site(identifier, name, network, lat, 5.0, [Group(300, 6, None, price)])
+
+    twins = [site("a", "Allego", 0.6), site("b", "GreenToWheel", None), site("c", "Tesla", 0.4, "Tesla")]
+    assert [s.id for s in drop_twins(twins)] == ["a", "c"]
+    assert [s.id for s in drop_twins([twins[1], twins[0]])] == ["a"]
+    assert len(drop_twins([twins[0], site("d", "Lidl", 0.5, lat=46.01)])) == 2

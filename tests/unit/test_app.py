@@ -75,7 +75,11 @@ class Outside:
                 200, json={"vehicle": {"vin": VIN, "name": "Test car", "charging": charging}}
             )
         if host == "api.open-meteo.com":
-            return httpx.Response(200, json={"current": {"temperature_2m": 20.0}})
+            return httpx.Response(
+                200, json={"current": {"temperature_2m": 20.0}, "hourly": {"temperature_2m": [20.0]}}
+            )
+        if host == "proxy.transport.data.gouv.fr":
+            return httpx.Response(503)
         raise AssertionError(f"unexpected request to {host}")
 
     def count(self, host):
@@ -121,9 +125,10 @@ def plan(client, **changes):
     return client.post("/api/trip", json={"origin": ORIGIN, "destination": {"placeId": "abc"}, **changes})
 
 
-def measured(client, index=0, **changes):
-    trip = plan(client, **changes).json()
-    return client.post(f"/api/trip/{trip['id']}/{index}").json()["stops"]
+def measured(client, *ids, index=0):
+    trip = plan(client).json()
+    ids = ids or [s["id"] for s in trip["routes"][index]["stops"]]
+    return client.post(f"/api/trip/{trip['id']}/{index}", json={"ids": ids}).json()
 
 
 def test_shows_the_routes_and_their_chargers_at_once(client, outside):
@@ -138,21 +143,25 @@ def test_shows_the_routes_and_their_chargers_at_once(client, outside):
 
 
 def test_measures_the_detours_of_one_route(client):
-    early, wrong, late = measured(client)
-
-    assert (early["price"], early["powerKw"], early["points"]) == (0.55, 300, 4)
-    assert (late["price"], late["onServiceArea"], late["detourSeconds"]) == (0.49, True, 90)
+    early, _, late = plan(client).json()["routes"][0]["stops"]
+    assert ([p["price"] for p in early["prices"]], early["powerKw"], early["points"]) == ([0.55], 300, 4)
+    assert ([p["price"] for p in late["prices"]], late["onServiceArea"], late["estimateSeconds"]) == (
+        [0.49],
+        True,
+        60,
+    )
     assert early["alongM"] == pytest.approx(44478, abs=50)
-    assert wrong["detourSeconds"] == 1590 and wrong["measured"]
+
+    assert measured(client) == {"detours": {"early": 90, "wrong-side": 1590, "late": 90}, "problem": None}
 
 
 def test_a_charger_placed_on_the_other_carriageway_is_measured_again(client):
-    assert measured(client)[0]["detourSeconds"] == 90
+    assert measured(client)["detours"]["early"] == 90
 
 
 def test_a_forgotten_trip_is_asked_again(client):
-    assert client.post("/api/trip/unknown/0").status_code == 404
-    assert client.post(f"/api/trip/{plan(client).json()['id']}/7").status_code == 404
+    assert client.post("/api/trip/unknown/0", json={"ids": []}).status_code == 404
+    assert client.post(f"/api/trip/{plan(client).json()['id']}/7", json={"ids": []}).status_code == 404
 
 
 def test_the_trip_can_start_from_a_place(client, outside):
@@ -166,6 +175,38 @@ def test_the_trip_can_start_from_a_place(client, outside):
 
 def test_the_least_power_changes_the_list(client):
     assert "slow" in [s["id"] for s in plan(client, minPowerKw=50).json()["routes"][0]["stops"]]
+
+
+def test_measures_only_what_is_asked_for(client, outside):
+    assert list(measured(client, "late")["detours"]) == ["late"]
+    assert outside.count("routes.googleapis.com") == 3  # the trip, with the stop, without it
+
+
+def test_once_the_quota_is_reached_google_is_left_alone(client, outside):
+    trip = plan(client).json()
+    outside.google_status, outside.details = 429, [{"reason": "RATE_LIMIT_EXCEEDED"}]
+    asked = f"/api/trip/{trip['id']}/0"
+    first = client.post(asked, json={"ids": ["early", "late"]}).json()
+    count = outside.count("routes.googleapis.com")
+    again = client.post(asked, json={"ids": ["early", "late"]}).json()
+
+    assert first == again == {"detours": {}, "problem": "Quota Google atteint pour aujourd’hui."}
+    assert outside.count("routes.googleapis.com") == count
+
+
+def test_a_later_departure_changes_traffic_weather_and_prices(client, outside):
+    departure = datetime.now(UTC) + timedelta(days=1)
+    answer = plan(client, departure=departure.isoformat()).json()
+    asked = {r.url.host: r for r in outside.requests}
+
+    assert (
+        json.loads(asked["routes.googleapis.com"].content)["departureTime"][:16]
+        == f"{departure:%Y-%m-%dT%H:%M}"
+    )
+    assert asked["api.open-meteo.com"].url.params["start_hour"] == f"{departure:%Y-%m-%dT%H}:00"
+    assert answer["routes"][0]["stops"][0]["prices"][0]["from"] == round(departure.timestamp())
+    assert plan(client, departure=(departure - timedelta(days=2)).isoformat()).json()["departure"] is None
+    assert plan(client, departure=(departure + timedelta(days=90)).isoformat()).status_code == 422
 
 
 def test_detours_are_measured_once_per_trip(client, outside):
@@ -260,7 +301,11 @@ def test_the_page_is_self_contained(client):
     page = client.get("/")
 
     assert page.status_code == 200
-    assert "{{" not in page.text and "http" not in page.text.replace("http-equiv", "")
+    assert "{{" not in page.text
+    # Nothing loaded from elsewhere: only a link to the source of the Swiss data
+    assert [part.split('"')[0] for part in page.text.split('"http')[1:]] == [
+        "s://opendata.swiss/fr/dataset/ladestationen-fuer-elektroautos"
+    ]
     assert "default-src 'none'" in page.headers["Content-Security-Policy"]
     assert 'data-theme="light"' not in page.text
     client.cookies.set("cc-theme", "light")
@@ -277,6 +322,10 @@ def test_the_map_opens_the_page_to_google_only(tmp_path, outside):
     assert f"'nonce-{nonce}'" in policy and "NONCE" not in policy
     assert page.headers["Referrer-Policy"] == "origin"  # what the key is restricted to
     assert 'content="browser-key"' in page.text
+
+
+def test_says_how_many_points_are_free(client, outside):
+    assert client.post("/api/status", json={"ids": ["early", "unknown"]}).json() == {"status": {}}
 
 
 def test_every_file_kept_offline_exists(client):

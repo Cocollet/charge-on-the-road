@@ -8,7 +8,7 @@ import json
 import logging
 import secrets
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -22,13 +22,15 @@ from fastapi.responses import (
     Response,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from . import demo, trip, weather
 from .config import Settings
 from .google import Google, GoogleError, Route
 from .sources.amenities import Amenities
+from .sources.availability import Availability
 from .store import Store
+from .tariffs import Price
 from .updates import AGENT, Updater
 from .vehicle import Skoda, Vehicle
 
@@ -73,10 +75,15 @@ class TripRequest(BaseModel):
     heading: int | None = Field(default=None, ge=0, le=360)
     destination: Place
     minPowerKw: float = Field(default=150, ge=50, le=400)
+    departure: AwareDatetime | None = None
 
 
-class AmenitiesRequest(BaseModel):
+class SitesRequest(BaseModel):
     ids: list[str] = Field(max_length=80)
+
+
+class StatusRequest(SitesRequest):
+    minPowerKw: float = Field(default=150, ge=50, le=400)
 
 
 class PlacesRequest(BaseModel):
@@ -101,7 +108,7 @@ def create_app(
     if settings.skoda_key and settings.skoda_vin:
         vehicle = Skoda(client, settings.skoda_key, settings.skoda_vin)
     detours, trips = trip.DetourCache(), trip.Trips()
-    amenities = Amenities(client, AGENT)
+    amenities, availability = Amenities(client, AGENT), Availability(client, AGENT)
     if settings.demo:
         demo.fill(store)
 
@@ -217,6 +224,9 @@ def create_app(
             if not place.placeId and (place.lat is None or place.lng is None):
                 return JSONResponse({"error": missing}, status_code=422)
         now = datetime.now(UTC)
+        later = query.departure if query.departure and query.departure > now + timedelta(minutes=2) else None
+        if later and later > now + timedelta(days=60):
+            return JSONResponse({"error": "Départ trop lointain."}, status_code=422)
         if settings.demo:
             routes = demo.routes()
         else:
@@ -225,29 +235,49 @@ def create_app(
                 query.origin.model_dump(exclude_none=True),
                 query.destination.model_dump(exclude_none=True),
                 heading,
+                later,
             )
-        planned = trip.prepare(routes, store, query.minPowerKw, now)
-        celsius = 5.0 if settings.demo else await weather.temperature(client, *routes[0].line.points[0])
+        planned = trip.prepare(routes, store, query.minPowerKw, later or now)
+        celsius = (
+            5.0 if settings.demo else await weather.temperature(client, *routes[0].line.points[0], later)
+        )
         return {
             "id": trips.add(planned),
             "calculatedAt": now.isoformat(),
+            "departure": later.isoformat() if later else None,
             "destination": dict(zip(("lat", "lng"), routes[0].destination, strict=True)),
             "consumption": weather.consumption(celsius),
             "routes": [
-                route_answer(route, trip.stops(planned, i, store, detours)) for i, route in enumerate(routes)
+                {
+                    **route_answer(route, trip.stops(planned, i, store, detours)),
+                    "cities": planned.names[i],
+                }
+                for i, route in enumerate(routes)
             ],
         }
 
     @app.post("/api/trip/{trip_id}/{index}")
-    async def route_detours(trip_id: str, index: int) -> dict:
+    async def route_detours(trip_id: str, index: int, query: SitesRequest) -> dict:
         planned = trips.get(trip_id, index)
         if planned is None:
             return JSONResponse({"error": "Trajet à recalculer."}, status_code=404)
-        await trip.measure_detours(planned, index, demo if settings.demo else google, detours)
-        return {"stops": [stop_answer(s) for s in trip.stops(planned, index, store, detours)]}
+        source = demo if settings.demo else google
+        problem = await trip.measure_detours(planned, index, query.ids, source, detours)
+        found = {
+            s.id: round(s.detour_seconds) for s in trip.stops(planned, index, store, detours) if s.measured
+        }
+        return {"detours": found, "problem": problem}
+
+    @app.post("/api/status")
+    async def status(query: StatusRequest) -> dict:
+        """How many points are free right now, for the sites where that is known."""
+        sites = store.sites(query.ids)
+        if settings.demo:
+            return {"status": demo.status(sites)}
+        return {"status": await availability.of(sites, query.minPowerKw)}
 
     @app.post("/api/trip/{trip_id}/{index}/amenities")
-    async def route_amenities(trip_id: str, index: int, query: AmenitiesRequest) -> dict:
+    async def route_amenities(trip_id: str, index: int, query: SitesRequest) -> dict:
         planned = trips.get(trip_id, index)
         if planned is None:
             return JSONResponse({"error": "Trajet à recalculer."}, status_code=404)
@@ -275,17 +305,37 @@ def stop_answer(s: trip.Stop) -> dict:
         "id": s.id,
         "name": s.name,
         "network": s.network,
+        "town": s.town,
         "lat": s.lat,
         "lng": s.lng,
         "alongM": round(s.along_m),
         "detourSeconds": round(s.detour_seconds),
+        "estimateSeconds": round(s.estimate_seconds),
         "measured": s.measured,
         "powerKw": round(s.power_kw),
         "points": s.points,
         "onServiceArea": s.on_service_area,
-        "price": s.price.per_kwh if s.price else None,
-        "extraFees": bool(s.price and s.price.extra_fees),
+        "euros": s.euros,
+        "prices": [price_answer(moment, price) for moment, price in s.prices],
     }
+
+
+def price_answer(moment: datetime, price: Price | None) -> dict:
+    answer: dict = {"from": round(moment.timestamp()), "price": price.per_kwh if price else None}
+    if price and price.currency != "EUR":
+        answer["currency"] = price.currency
+    if price and price.fees:
+        answer["fees"] = [
+            {
+                "kind": f.kind,
+                "amount": f.amount,
+                "from": f.from_minute,
+                "to": f.to_minute,
+                "percent": f.from_percent,
+            }
+            for f in price.fees
+        ]
+    return answer
 
 
 def has_theme(settings: Settings) -> bool:
