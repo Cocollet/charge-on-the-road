@@ -117,9 +117,11 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 input[type="range"] { width: 100%; height: 44px; margin: 0; accent-color: var(--cc-amber); }
 .search-dialog, .settings { width: min(560px, 100vw); max-width: none; height: 100dvh; max-height: none; margin: 0; padding: calc(8px + env(safe-area-inset-top)) 12px 24px; border: 0; border-radius: 0; background: var(--cc-bg); }
+.ends { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; }
+.ends .field { grid-column: 2; }
 .field { display: flex; align-items: center; margin-bottom: 8px; border: 1px solid var(--cc-line-strong); border-radius: 14px; background: var(--cc-surface); }
 .field:focus-within { border-color: var(--cc-amber); }
-.field-label { width: 44px; text-align: center; font-size: 13px; color: var(--cc-text-muted); }
+.field label { flex: none; width: 40px; text-align: center; font-size: 13px; color: var(--cc-text-muted); }
 .field input { flex: 1; min-width: 0; height: 48px; padding: 0 12px 0 0; border: 0; background: none; font-size: 16px; appearance: none; }
 .field input:focus-visible { box-shadow: none; }
 .field input::placeholder { color: var(--cc-text-muted); }

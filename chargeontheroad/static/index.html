@@ -100,10 +100,12 @@
 
 <dialog class="search-dialog" id="search-dialog" aria-label="Choisir le trajet">
   <form id="search-form" autocomplete="off">
-    <div class="field"><button type="button" class="icon-button plain" id="search-close" aria-label="Retour"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
-      <input id="destination" type="search" enterkeyhint="search" placeholder="Où vas-tu ?" aria-label="Destination" aria-controls="places"></div>
-    <div class="field"><span class="field-label">De</span>
-      <input id="origin" type="search" enterkeyhint="search" placeholder="Ta position" aria-label="Départ" aria-controls="places"></div>
+    <div class="ends">
+      <button type="button" class="icon-button plain" id="search-close" aria-label="Retour"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
+      <div class="field"><label for="origin">De</label><input id="origin" type="search" enterkeyhint="search" placeholder="Ta position" aria-controls="places"></div>
+      <div class="field"><label for="destination">À</label><input id="destination" type="search" enterkeyhint="search" placeholder="Où vas-tu ?" aria-controls="places"></div>
+    </div>
+    <button type="submit" class="visually-hidden" tabindex="-1">Chercher</button>
     <p class="notice" id="search-error" role="alert" hidden></p>
     <ul class="places" id="places" aria-label="Lieux trouvés"></ul>
     <p class="muted" id="places-source" hidden>Google Maps</p>

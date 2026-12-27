@@ -267,9 +267,13 @@ async function measure() {
   } catch { /* nice to have only */ }
 }
 
+let shownEnds = null;
+const ends = () => `${state.origin?.id ?? "here"} ${state.destination?.id}`;
+
 /** A new question from the person: another place, another filter. */
 async function show(text, { keepRoute = false } = {}) {
   if (!state.destination) return;
+  shownEnds = ends();
   state.busy = text;
   state.keepRoute = keepRoute;
   state.stop = null;
@@ -304,7 +308,7 @@ async function refreshIfNeeded() {
 }
 
 function leave() {
-  if (state.origin) { state.origin = null; $("origin").value = ""; } // on the road, only the real position counts
+  if (state.origin) { state.origin = null; $("origin").value = ""; shownEnds = ends(); } // on the road, only the real position counts
   state.driving = true;
   state.nextRefresh = Math.min(state.nextRefresh, Date.now() + REFRESH_MS);
   saveTrip();
@@ -657,21 +661,47 @@ function openSearch() {
 $("search-open").addEventListener("click", openSearch);
 $("search-close").addEventListener("click", () => searchDialog.close());
 
-for (const name of ["destination", "origin"]) $(name).addEventListener("input", (event) => {
-  field = name;
-  clearTimeout(typing);
-  asked++;
-  const text = event.target.value.trim();
-  if (name === "origin" && !text) state.origin = null; // back to the current position
-  if (text.length < 3) { showPlaces([]); return; }
-  typing = setTimeout(() => search(text), 350);
-});
+const typed = (name) => $(name).value.trim();
+/** Text typed without choosing one of the places found. */
+const undecided = (name) => Boolean(typed(name)) && typed(name) !== state[name]?.name;
+
+for (const name of ["origin", "destination"]) {
+  $(name).addEventListener("input", () => {
+    field = name;
+    clearTimeout(typing);
+    asked++;
+    const text = typed(name);
+    if (text.length < 3) { showPlaces([]); return; }
+    typing = setTimeout(() => search(text), 350);
+  });
+  // Coming back to a text that was left undecided: its places again
+  $(name).addEventListener("focus", () => {
+    if (field === name && $("places").children.length) return;
+    field = name;
+    showPlaces([]);
+    if (undecided(name)) search(typed(name));
+  });
+}
 
 $("search-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const first = $("places").querySelector("button");
   if (first) first.click();
-  else if (state.destination && !$("origin").value.trim()) { searchDialog.close(); show("Calcul du trajet…"); }
+  else if (!undecided("origin") && !undecided("destination")) searchDialog.close();
+});
+
+/** Only what was chosen counts: the fields say it again, and the trip follows if it changed. */
+searchDialog.addEventListener("close", () => {
+  if (!typed("origin")) state.origin = null; // emptied: back to the current position
+  for (const name of ["origin", "destination"]) $(name).value = state[name]?.name ?? "";
+  asked++;
+  showPlaces([]);
+  searchProblem(null);
+  if (!state.destination || ends() === shownEnds) return;
+  state.driving = false;
+  state.trip = null;
+  state.problem = null;
+  show("Calcul du trajet…");
 });
 
 function searchProblem(text) {
@@ -685,7 +715,7 @@ async function search(text) {
     const near = state.position ? { lat: state.position.lat, lng: state.position.lng } : null;
     const { places } = await api("/api/places", { text, session, near });
     if (number !== asked) return;
-    searchProblem(places.length ? null : "Aucun lieu trouvé.");
+    if (!places.length) searchProblem("Aucun lieu trouvé.");
     showPlaces(places);
   } catch (error) {
     if (number !== asked) return;
@@ -708,18 +738,19 @@ function showPlaces(places) {
 }
 
 function take(place) {
+  const other = field === "origin" ? "destination" : "origin";
   state[field] = { id: place.id, name: place.name };
   asked++;
   session = crypto.randomUUID();
   $(field).value = place.name;
   showPlaces([]);
   searchProblem(null);
-  if (!state.destination) { $("destination").focus(); return; }
+  if (undecided(other) || !state.destination) {
+    $(other).focus(); // finds its places again
+    if (undecided(other)) searchProblem(other === "origin" ? "Choisis aussi le départ dans la liste." : "Choisis aussi l’arrivée dans la liste.");
+    return;
+  }
   searchDialog.close();
-  state.driving = false;
-  state.trip = null;
-  state.problem = null;
-  show("Calcul du trajet…");
 }
 
 async function readShared() {
@@ -802,6 +833,7 @@ barColor();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 if (!mapsKey && !load("settings")?.view) state.settings.view = "list";
 const kept = restoreTrip();
+if (kept) shownEnds = ends();
 const shared = await readShared().catch(() => false);
 startMap();
 draw();
