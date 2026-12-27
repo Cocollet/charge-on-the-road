@@ -26,13 +26,13 @@ export function age(ms) {
   return minutes < 48 * 60 ? `il y a ${Math.round(minutes / 60)}${NBSP}h` : `il y a ${Math.round(minutes / 1440)}${NBSP}j`;
 }
 
-/** « 08:30 » today, « demain 08:30 », « jeu. 31.12, 08:30 ». */
+/** « 08:30 » today, « demain 08:30 », « jeu. 31 déc. 08:30 ». */
 export function moment(time, now = Date.now()) {
   const day = (t) => new Date(t).setHours(0, 0, 0, 0);
   const days = Math.round((day(time) - day(now)) / 86400000);
   if (days <= 0) return clock(time);
   if (days === 1) return `demain ${clock(time)}`;
-  return `${new Date(time).toLocaleDateString("fr-CH", { weekday: "short", day: "numeric", month: "numeric" })}, ${clock(time)}`;
+  return `${new Date(time).toLocaleDateString("fr-CH", { weekday: "short", day: "numeric", month: "short" }).replace(",", "")} ${clock(time)}`;
 }
 
 export function access(stop) {

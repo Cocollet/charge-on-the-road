@@ -224,30 +224,39 @@ function followCar() {
 const batteryDialog = $("battery-dialog");
 const carLevel = () => (state.car.last ? batteryNow([{ ...state.car.last, time: state.car.last.time ?? Date.now(), source: "car", driven: state.odometer.at(state.car.last.time ?? Date.now()) }], state.odometer.meters, perHundred(), Date.now()) : null);
 
+let following = false; // in the dialog: the level is the car's
+function showBatteryInput() {
+  const { car } = state, real = carLevel();
+  if (following) $("battery-input").value = Math.round(real.percent);
+  $("battery-output").value = percent($("battery-input").value);
+  $("battery-source").textContent = following ? `${car.name || "Voiture"}, ${car.last.time ? age(Date.now() - car.last.time) : "heure inconnue"}` : "Saisi à la main";
+  mark($("battery-now"), $("battery-input"), following ? null : real?.percent ?? null);
+}
 $("battery-edit").addEventListener("click", () => {
-  const { car } = state, following = Boolean(car.last) && state.settings.followCar;
-  $("battery-follow-line").hidden = !car.last;
-  $("battery-follow").checked = following;
-  if (car.last) $("battery-follow-text").textContent = `${car.name || "Voiture"}, ${car.last.time ? age(Date.now() - car.last.time) : "heure inconnue"}`;
+  following = Boolean(state.car.last) && state.settings.followCar;
   $("battery-input").value = Math.round(battery()?.percent ?? 80);
   showBatteryInput();
   batteryDialog.showModal();
 });
-function showBatteryInput() { $("battery-output").value = percent($("battery-input").value); }
-$("battery-input").addEventListener("input", () => { $("battery-follow").checked = false; showBatteryInput(); });
-$("battery-follow").addEventListener("change", () => {
-  if ($("battery-follow").checked) $("battery-input").value = Math.round(carLevel().percent);
-  showBatteryInput();
-});
+$("battery-input").addEventListener("input", () => { following = false; showBatteryInput(); });
+$("battery-now").addEventListener("click", () => { following = true; showBatteryInput(); });
 batteryDialog.addEventListener("close", () => {
   if (batteryDialog.returnValue === "save") {
-    const follow = $("battery-follow").checked;
-    if (state.car.last) set("followCar", follow);
-    if (follow) followCar(); else record(Number($("battery-input").value), Date.now(), "typed");
+    if (state.car.last) set("followCar", following);
+    if (following) followCar(); else record(Number($("battery-input").value), Date.now(), "typed");
   }
   batteryDialog.returnValue = "";
   draw();
 });
+
+/** The real level, as a mark on a slider. */
+function mark(button, slider, level) {
+  button.hidden = level === null;
+  if (level === null) return;
+  button.style.setProperty("--at", (Math.max(level, Number(slider.min)) - slider.min) / (slider.max - slider.min));
+  button.lastElementChild.textContent = percent(level);
+  button.setAttribute("aria-label", `Batterie réelle, ${percent(level)}`);
+}
 
 // ---------------------------------------------------------------- trip
 
@@ -729,11 +738,11 @@ function detail(row, found) {
     if (!list.children.length) list.append(make("li", "Rien de connu à moins de 300 m."));
     box.append(list);
   }
-  const actions = make("div", null, "actions"), go = make("a", "Ouvrir dans la navigation", "link");
-  Object.assign(go, { href: navigation(row.lat, row.lng, title(row)), target: "_blank", rel: "noopener" });
-  if (add.textContent) actions.append(add);
-  actions.append(go);
-  box.append(actions);
+  if (add.textContent) box.append(add);
+  else { // not a stop that the plan can use: still a place to go to
+    const go = make("a", "Y aller", "button secondary");
+    box.append(Object.assign(go, { href: navigation(row.lat, row.lng, title(row)), target: "_blank", rel: "noopener" }));
+  }
   return box;
 }
 
@@ -779,29 +788,26 @@ function drawSheet(found) {
   const open = [...trip.routes.keys()].filter((index) => progress(index) !== null);
   const few = !wide.matches && settings.view === "list" && open.length > 1;
   const shown = few && !state.allRoutes ? [state.route] : open;
-  sync($("routes"), shown.map((index) => routeLine(trip.routes[index], index, seen[index])));
-  $("routes-more").hidden = !few;
-  $("routes-more").textContent = state.allRoutes ? "Masquer les autres trajets" : plural(open.length - 1, "autre trajet", "autres trajets");
-
-  const first = found.rows.find((r) => r.id === found.plan?.stops[0]?.id), here = stopHere(found), end = trip.destination;
+  sync($("routes"), shown.map((index) => routeLine(trip.routes[index], index, seen[index], few && !state.allRoutes ? open.length - 1 : 0)));
+  // At a stop, the button is for what comes after the charge
+  const next = found.plan?.stops[stopHere(found) ? 1 : 0], first = found.rows.find((r) => r.id === next?.id), end = trip.destination;
   $("leave").textContent = `${state.driving ? "Continuer" : "Partir"} vers ${first ? title({ ...first, name: first.name.split(",")[0] }) : state.destination.name}`;
   const short = !found.plan && startLevel() !== null; // the reason is written just above
   if (short) $("leave").textContent = state.driving ? "Continuer quand même" : "Partir quand même";
   $("leave").className = `button ${short ? "secondary" : "primary"}`;
   $("leave").href = first ? navigation(first.lat, first.lng, title(first)) : navigation(end.lat, end.lng, state.destination.name);
-  $("charged").hidden = !here;
   const query = new URLSearchParams({ api: "1", destination: `${end.lat},${end.lng}`, travelmode: "driving" });
   if (found.plan?.stops.length) {
     query.set("waypoints", found.plan.stops.slice(0, 9).map(({ id }) => found.rows.find((r) => r.id === id)).map((r) => `${r.lat},${r.lng}`).join("|"));
   }
   if (state.origin && !state.driving) { query.set("origin", state.origin.name); query.set("origin_place_id", state.origin.id); }
   $("whole-trip").href = `https://www.google.com/maps/dir/?${query}`;
-  $("whole-trip").hidden = !found.plan?.stops.length;
-  $("advised").hidden = !state.mine.add.length && !state.mine.skip.length;
+  $("whole-trip").hidden = state.driving || !found.plan?.stops.length;
   $("finish").hidden = !state.driving;
 }
 
-function routeLine(r, index, { plan, why, left, seconds, start }) {
+/** `others`: routes folded under this one; touching it shows them. */
+function routeLine(r, index, { plan, why, left, seconds, start }, others) {
   const button = make("button");
   button.type = "button";
   button.setAttribute("aria-pressed", String(index === state.route));
@@ -812,7 +818,16 @@ function routeLine(r, index, { plan, why, left, seconds, start }) {
     make("strong", routeName(r), "name"), make("strong", seconds === null ? "" : duration(seconds), "time"),
     make("small", [kilometres(left), planText(plan, why)].join(" · "), "plan"), make("small", plan ? end : "", "end"),
   );
-  button.addEventListener("click", () => choose(index));
+  if (others) {
+    button.classList.add("folded");
+    button.setAttribute("aria-label", `${routeName(r)}, voir ${plural(others, "autre trajet", "autres trajets")}`);
+    button.append(icon("chevron"));
+  }
+  button.addEventListener("click", () => {
+    if (!others) { choose(index); return; }
+    state.allRoutes = true;
+    draw();
+  });
   return button;
 }
 
@@ -825,30 +840,42 @@ function planText(plan, why) {
   return `${plural(plan.stops.length, "arrêt", "arrêts")} · ${cost}`;
 }
 
+const HALF_HOUR = 30 * 60000;
+const midnight = (days = 0) => { const day = new Date(); day.setHours(0, 0, 0, 0); day.setDate(day.getDate() + days); return day; };
+
+/** « Maintenant », or a day and an hour. */
+function drawDeparture() {
+  const { departure } = state.options, days = $("departure-day"), times = $("departure-time");
+  const choice = (value, text) => { const option = make("option", text); option.value = value; return option; };
+  const name = (i) => ["Aujourd’hui", "Demain"][i] ?? midnight(i).toLocaleDateString("fr-CH", { weekday: "long", day: "numeric", month: "short" });
+  const over = midnight(1) - Date.now() <= HALF_HOUR ? 1 : 0; // nothing left to choose today
+  sync(days, [choice("", "Maintenant"), ...Array.from({ length: 14 }, (_, i) => choice(String(midnight(i + over).getTime()), name(i + over)))]);
+  times.hidden = departure === null;
+  if (departure === null) { days.value = ""; return; }
+  const day = new Date(departure).setHours(0, 0, 0, 0);
+  days.value = String(day);
+  // Hours of the clock, not a number of minutes: right on the days when the time changes
+  const slots = Array.from({ length: 48 }, (_, i) => new Date(day).setHours(0, i * 30)).filter((time) => time > Date.now());
+  sync(times, slots.map((time) => choice(String(time), clock(time))));
+  times.value = String(departure);
+}
+
 /** The options of the trip, and what they lead to when a trip is known. */
 function drawOptions(found) {
-  const { options } = state, pad = (value) => String(value).padStart(2, "0");
-  for (const button of $("departure-mode").children) button.setAttribute("aria-pressed", String((button.dataset.when === "later") === (options.departure !== null)));
-  $("departure").hidden = options.departure === null;
-  if (options.departure !== null && document.activeElement !== $("departure")) {
-    const d = new Date(options.departure);
-    $("departure").value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
+  const { options } = state;
+  drawDeparture();
   const level = options.startWith ?? battery()?.percent, real = realLevel(), slider = $("start-with");
   if (options.startWith === null && document.activeElement !== slider) slider.step = 1;
   slider.value = level ?? 80;
   $("start-with-value").value = level === undefined ? "?" : percent(level);
-  $("start-now").hidden = real === null;
-  if (real !== null) {
-    $("start-now").style.setProperty("--at", (Math.max(real, Number(slider.min)) - slider.min) / (slider.max - slider.min));
-    $("start-now").lastElementChild.textContent = percent(real);
-    $("start-now").setAttribute("aria-label", `Partir avec la batterie actuelle, ${percent(real)}`);
-    $("start-now-icon").setAttribute("href", state.car.last ? "#icon-sync" : "#icon-hand");
-  }
+  mark($("start-now"), slider, real);
+  $("start-now").classList.toggle("reached", options.startWith === null && real !== null && Math.abs(level - real) < 1);
+  $("start-now-icon").setAttribute("href", state.car.last ? "#icon-sync" : "#icon-hand");
   $("arrive-with").value = atArrival();
   $("arrive-with-value").value = percent(atArrival());
   // Only for the trip already worked out: another one may be chosen in this dialog
-  const text = found && ends() === shownEnds && startLevel() !== null ? `${state.destination.name}, ${routeName(route()).toLowerCase().startsWith("par") ? `par ${routeName(route()).slice(4)}` : "trajet choisi"} : ${planText(found.plan, found.why)}${found.plan ? `, ${percent(found.plan.arrival)}${found.plan.short ? " au plus" : ""} à l’arrivée` : ""}.` : "";
+  const wrong = found && ends() === shownEnds && startLevel() !== null && (!found.plan || found.plan.short); // otherwise, nothing to add
+  const text = wrong ? `${state.destination.name}, ${routeName(route()).toLowerCase().startsWith("par") ? `par ${routeName(route()).slice(4)}` : "trajet choisi"} : ${planText(found.plan, found.why)}${found.plan ? `, ${percent(found.plan.arrival)}${found.plan.short ? " au plus" : ""} à l’arrivée` : ""}.` : "";
   for (const id of ["plan-check", "settings-check"]) { $(id).hidden = !text; $(id).textContent = text; }
 }
 
@@ -1101,28 +1128,26 @@ $("start-with").addEventListener("change", () => {
 });
 // The exact level of the car while untouched, then steps of 5 %
 for (const type of ["pointerdown", "keydown"]) $("start-with").addEventListener(type, () => { $("start-with").step = 5; });
-pressed("departure-mode", "when", (value) => {
-  // An hour from now, on the hour: something to start from
-  state.options.departure = value === "now" ? null : (state.options.departure ?? new Date(Date.now() + 3600000).setMinutes(0, 0, 0) + 3600000);
-});
-$("departure").addEventListener("change", (event) => {
-  const time = new Date(event.target.value).getTime();
-  if (Number.isFinite(time)) state.options.departure = time;
+$("departure-day").addEventListener("change", ({ target }) => {
+  const { departure } = state.options, day = Number(target.value);
+  if (!day) state.options.departure = null;
+  else {
+    // The hour already chosen, else eight in the morning; for today, not before the next half hour
+    const hour = departure === null ? new Date(day).setHours(8) : new Date(day).setHours(new Date(departure).getHours(), new Date(departure).getMinutes());
+    state.options.departure = Math.max(hour, Math.ceil((Date.now() + 60000) / HALF_HOUR) * HALF_HOUR);
+  }
   draw();
 });
-pressed("themes", "themeChoice", setTheme);
+$("departure-time").addEventListener("change", ({ target }) => { state.options.departure = Number(target.value); draw(); });
 $("max-detour").addEventListener("change", (event) => { set("maxDetourMin", Number(event.target.value)); draw(); });
 $("min-power").addEventListener("change", (event) => {
   set("minPowerKw", Number(event.target.value));
   if (state.trip) show("Nouvelles bornes…", { keepRoute: true });
 });
 $("stop-close").addEventListener("click", () => pick(state.stop));
-$("leave").addEventListener("click", leave);
+$("leave").addEventListener("click", () => { if (state.driving) setTimeout(charged, 300); else leave(); }); // once the navigation is open
 $("whole-trip").addEventListener("click", leave);
 $("finish").addEventListener("click", finish);
-$("charged").addEventListener("click", charged);
-$("advised").addEventListener("click", () => change({ add: [], skip: [] }));
-$("routes-more").addEventListener("click", () => { state.allRoutes = !state.allRoutes; draw(); });
 $("find-open").addEventListener("click", () => {
   $("find").hidden = !$("find").hidden;
   $("find-open").setAttribute("aria-expanded", String(!$("find").hidden));

@@ -90,14 +90,9 @@
     </section>
     <section id="trip-sheet" aria-label="Trajet">
       <div class="routes" id="routes" role="group" aria-label="Trajets possibles"></div>
-      <button type="button" class="button secondary" id="charged" hidden>Recharge faite, continuer</button>
       <a class="button primary" id="leave" target="_blank" rel="noopener"></a>
-      <div class="links">
-        <button type="button" class="link" id="routes-more" hidden></button>
-        <a class="link" id="whole-trip" target="_blank" rel="noopener">Tout le trajet dans Google Maps</a>
-        <button type="button" class="link" id="advised" hidden>Revenir au plan conseillé</button>
-        <button type="button" class="link" id="finish" hidden>Terminer</button>
-      </div>
+      <a class="link" id="whole-trip" target="_blank" rel="noopener">Tout le trajet dans Google Maps</a>
+      <button type="button" class="link" id="finish" hidden>Terminer</button>
     </section>
   </footer>
 </div>
@@ -113,10 +108,7 @@
     <ul class="places" id="places" aria-label="Lieux trouvés"></ul>
     <p class="muted" id="places-source" hidden>Google Maps</p>
     <div class="options" id="options">
-      <div class="option"><span id="departure-label">Départ</span>
-        <div class="segmented" id="departure-mode" role="group" aria-labelledby="departure-label"><button type="button" data-when="now">Maintenant</button><button type="button" data-when="later">Plus tard</button></div>
-      </div>
-      <input type="datetime-local" id="departure" aria-labelledby="departure-label" hidden>
+      <div class="option"><label for="departure-day">Départ</label><span><select id="departure-day"></select><select id="departure-time" aria-label="Heure de départ" hidden></select></span></div>
       <div class="option"><label for="start-with">Départ avec</label><output id="start-with-value" for="start-with"></output></div>
       <div class="marked">
         <input type="range" id="start-with" min="5" max="100" step="5">
@@ -150,16 +142,15 @@
   <p class="muted">Bornes, prix et disponibilité en France : transport.data.gouv.fr et QualiCharge, Licence Ouverte. En Suisse : Office fédéral de l’énergie et exploitants, <a href="https://opendata.swiss/fr/dataset/ladestationen-fuer-elektroautos" target="_blank" rel="noopener">Stations de recharge pour voitures électriques</a>, usage non commercial. Villes : GeoNames, CC BY 4.0. Aires et commodités : © contributeurs OpenStreetMap, ODbL. Météo : Open-Meteo, CC BY 4.0. Itinéraires et lieux : Google Maps.</p>
 </dialog>
 
-<dialog id="battery-dialog" aria-labelledby="battery-dialog-title">
+<dialog id="battery-dialog" closedby="any" aria-labelledby="battery-dialog-title">
   <form method="dialog">
     <h2 id="battery-dialog-title">Batterie actuelle</h2>
-    <label class="switch" id="battery-follow-line"><span><strong>Suivre la voiture</strong><small id="battery-follow-text"></small></span><input type="checkbox" role="switch" id="battery-follow"></label>
-    <output class="huge" id="battery-output" for="battery-input"></output>
-    <input type="range" id="battery-input" min="1" max="100" step="1" aria-labelledby="battery-dialog-title">
-    <div class="pair">
-      <button type="submit" class="button secondary" value="cancel">Annuler</button>
-      <button type="submit" class="button primary" value="save">Enregistrer</button>
+    <div><output class="huge" id="battery-output" for="battery-input"></output><p class="muted" id="battery-source"></p></div>
+    <div class="marked">
+      <input type="range" id="battery-input" min="1" max="100" step="1" aria-labelledby="battery-dialog-title">
+      <button type="button" class="marker" id="battery-now" hidden><svg aria-hidden="true"><use href="#icon-sync"/></svg><span></span></button>
     </div>
+    <button type="submit" class="button primary" value="save">OK</button>
   </form>
 </dialog>
 
