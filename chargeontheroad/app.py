@@ -173,10 +173,14 @@ def create_app(
         if settings.demo:
             return demo.battery()
         level = await vehicle.battery() if vehicle else None
-        if level is None:
-            return {"connected": vehicle is not None, "percent": None, "measuredAt": None}
-        measured = level.measured_at.isoformat() if level.measured_at else None
-        return {"connected": True, "percent": level.percent, "measuredAt": measured}
+        name = settings.car_name or (vehicle.name if vehicle else None)
+        measured = level.measured_at.isoformat() if level and level.measured_at else None
+        return {
+            "connected": vehicle is not None,
+            "name": name,
+            "percent": level.percent if level else None,
+            "measuredAt": measured,
+        }
 
     @app.post("/api/trip")
     async def plan(query: TripRequest) -> dict:

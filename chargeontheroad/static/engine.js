@@ -84,6 +84,11 @@ export function addReading(readings, reading) {
   return [...readings, reading].slice(-40);
 }
 
+/** Back to the level given by the car: what was typed since then is dropped. */
+export function preferCar(readings, reading) {
+  return addReading(readings.filter((r) => r.source === "car" || r.time <= reading.time), reading);
+}
+
 /** Percent for 100 km: what the car used during the last hour, else the value for the weather. */
 export function consumption(readings, fallback, now) {
   const recent = readings.filter((r) => now - r.time <= 3600 * 1000);
@@ -104,7 +109,7 @@ export function batteryNow(readings, driven, per100km, now) {
   const km = Math.max(0, driven - last.driven) / 1000;
   const percent = Math.max(0, last.percent - (km * per100km) / 100);
   const fresh = last.source === "car" && now - last.time <= FRESH_MS;
-  return { percent, ageMs: now - last.time, source: last.source, estimated: !fresh && (km > 1 || last.source !== "car") };
+  return { percent, ageMs: now - last.time, source: last.source, estimated: !fresh && km > 1 };
 }
 
 /** The list shown on the road, in the order the chargers are met. */

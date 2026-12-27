@@ -138,7 +138,7 @@
     </fieldset>
     <section class="card">
       <div class="spread">
-        <h2>Ta voiture</h2>
+        <h2 id="car-name">Ta voiture</h2>
         <span class="badge" id="car-badge"></span>
       </div>
       <p id="car-text"></p>
@@ -152,6 +152,7 @@
     <h2 id="battery-dialog-title">Batterie actuelle</h2>
     <output class="huge" id="battery-output" for="battery-input"></output>
     <input type="range" id="battery-input" min="1" max="100" step="1" aria-labelledby="battery-dialog-title">
+    <button type="submit" class="button secondary" value="car" id="battery-from-car" hidden></button>
     <div class="pair">
       <button type="submit" class="button secondary" value="cancel">Annuler</button>
       <button type="submit" class="button primary" value="save">Enregistrer</button>

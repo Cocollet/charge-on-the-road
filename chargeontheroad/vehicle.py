@@ -24,6 +24,8 @@ class Battery:
 
 
 class Vehicle(Protocol):
+    name: str | None
+
     async def battery(self) -> Battery | None: ...
 
 
@@ -32,6 +34,7 @@ class Skoda:
         self._client = client
         self._key = key
         self._vin = vin
+        self.name: str | None = None
         self._last: Battery | None = None
         self._next_request = 0.0
 
@@ -47,7 +50,9 @@ class Skoda:
             if response.status_code == 429:
                 self._next_request = time.monotonic() + max(MIN_INTERVAL_S, _retry_after(response))
             response.raise_for_status()
-            self._last = parse_skoda(response.json()) or self._last
+            payload = response.json()
+            self._last = parse_skoda(payload) or self._last
+            self.name = parse_name(payload) or self.name
         except (httpx.HTTPError, ValueError) as error:
             # the URL holds the VIN: only the kind of error is logged
             status = getattr(getattr(error, "response", None), "status_code", "")
@@ -65,6 +70,12 @@ def parse_skoda(payload: dict) -> Battery | None:
     except (KeyError, TypeError, ValueError):
         measured_at = None
     return Battery(round(percent), measured_at if measured_at and measured_at.tzinfo else None)
+
+
+def parse_name(payload: dict) -> str | None:
+    """Name the owner gave to the car, else its model."""
+    name = (payload.get("vehicle") or {}).get("name")
+    return name.strip()[:40] or None if isinstance(name, str) else None
 
 
 def _retry_after(response: httpx.Response) -> float:

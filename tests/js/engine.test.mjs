@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  Odometer, addReading, batteryNow, chargesNeeded, consumption, makeLine, project, secondsAt, sharedPlace, upcoming,
+  Odometer, addReading, batteryNow, chargesNeeded, consumption, makeLine, preferCar, project, secondsAt, sharedPlace, upcoming,
 } from "../../chargeontheroad/static/engine.js";
 
 const MIN = 60000;
@@ -67,6 +67,13 @@ test("a reading received late is placed where the car was when it was measured",
 test("an older reading never replaces a newer one", () => {
   const readings = [{ percent: 40, time: 100, driven: 0, source: "typed" }];
   assert.equal(addReading(readings, { percent: 80, time: 50, driven: 0, source: "car" }), readings);
+});
+
+test("going back to the car's level drops what was typed since", () => {
+  const car = { percent: 75, time: 100, driven: 0, source: "car" };
+  const typed = { percent: 60, time: 200, driven: 0, source: "typed" };
+  assert.deepEqual(preferCar([typed], car), [car]);
+  assert.deepEqual(preferCar([car, typed], car), [car]);
 });
 
 test("learns the consumption of the last hour, but not from a short stretch nor across a charge", () => {

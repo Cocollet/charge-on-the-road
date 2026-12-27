@@ -14,6 +14,7 @@ class Settings:
     skoda_key: str = field(default="", repr=False)
     skoda_vin: str = field(default="", repr=False)
     theme_url: str = ""  # a published theme: manifest.json with its files (tokens.css, logo/, mascots/)
+    car_name: str = ""  # shown in the settings, instead of the name the maker gives
     cookie_domain: str = ""  # share the light / dark choice with sister apps, e.g. example.org
     demo: bool = False  # made-up trip, no key needed
     # Monthly ceilings, under the free allowance of each Google price tier (5,000 and 10,000)
@@ -29,6 +30,7 @@ class Settings:
             skoda_key=env("SKODA_API_KEY", ""),
             skoda_vin=env("SKODA_VIN", ""),
             theme_url=env("COTR_THEME_URL", "").rstrip("/"),
+            car_name=env("COTR_CAR_NAME", ""),
             cookie_domain=env("COTR_COOKIE_DOMAIN", ""),
             demo=env("COTR_DEMO", "") == "1",
         )

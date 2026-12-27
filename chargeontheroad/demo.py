@@ -74,4 +74,4 @@ def trip_answer(min_power_kw: float, max_detour_min: float) -> dict:
 
 def battery() -> dict:
     measured = datetime.now(UTC) - timedelta(minutes=4)
-    return {"connected": True, "percent": 82, "measuredAt": measured.isoformat()}
+    return {"connected": True, "name": "Voiture d’exemple", "percent": 82, "measuredAt": measured.isoformat()}

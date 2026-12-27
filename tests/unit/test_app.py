@@ -66,7 +66,9 @@ class Outside:
                 "status": {"battery": {"stateOfChargeInPercent": 71}},
                 "carCapturedTimestamp": "2027-01-04T10:00:00Z",
             }
-            return httpx.Response(200, json={"vehicle": {"vin": VIN, "charging": charging}})
+            return httpx.Response(
+                200, json={"vehicle": {"vin": VIN, "name": "Test car", "charging": charging}}
+            )
         if host == "api.open-meteo.com":
             return httpx.Response(200, json={"current": {"temperature_2m": 20.0}})
         raise AssertionError(f"unexpected request to {host}")
@@ -171,13 +173,23 @@ def test_the_car_is_asked_once_whatever_the_number_of_screens(client, outside):
     for _ in range(5):
         level = client.get("/api/battery").json()
 
-    assert level == {"connected": True, "percent": 71, "measuredAt": "2027-01-04T10:00:00+00:00"}
+    assert level == {
+        "connected": True,
+        "name": "Test car",
+        "percent": 71,
+        "measuredAt": "2027-01-04T10:00:00+00:00",
+    }
     assert outside.count("public.api.connect.skoda-auto.cz") == 1
 
 
 def test_works_without_a_car(tmp_path, outside):
     with TestClient(create_app(Settings(data_dir=tmp_path), httpx.MockTransport(outside))) as client:
-        assert client.get("/api/battery").json() == {"connected": False, "percent": None, "measuredAt": None}
+        assert client.get("/api/battery").json() == {
+            "connected": False,
+            "name": None,
+            "percent": None,
+            "measuredAt": None,
+        }
 
 
 @pytest.mark.parametrize("payload", [{}, {"vehicle": None}, {"vehicle": {"charging": {"status": {}}}}])

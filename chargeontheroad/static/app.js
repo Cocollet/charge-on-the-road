@@ -1,5 +1,5 @@
 import {
-  Odometer, addReading, batteryNow, chargesNeeded, consumption, distance, makeLine, project, sharedPlace, upcoming,
+  Odometer, addReading, batteryNow, chargesNeeded, consumption, distance, makeLine, preferCar, project, sharedPlace, upcoming,
 } from "./engine.js";
 
 const REFRESH_MS = 5 * 60 * 1000;
@@ -152,8 +152,10 @@ async function readBattery() {
   try {
     const found = await api("/api/battery");
     state.car.connected = found.connected;
+    if (found.name) state.car.name = found.name;
     if (found.percent !== null) {
       state.car.seen = true;
+      state.car.last = { percent: found.percent, time: found.measuredAt ? Math.min(Date.parse(found.measuredAt), Date.now()) : null };
       // Without the time of the measure, a value that has not changed is not a new reading
       const last = state.readings[state.readings.length - 1];
       if (found.measuredAt) record(found.percent, Math.min(Date.parse(found.measuredAt), Date.now()), "car");
@@ -168,12 +170,20 @@ function editBattery() {
   const level = battery();
   $("battery-input").value = Math.round(level?.percent ?? 80);
   showBatteryInput();
+  const { last } = state.car;
+  $("battery-from-car").hidden = !last?.time || level?.source !== "typed";
+  if (last?.time) $("battery-from-car").textContent = `Valeur de la voiture : ${last.percent}\u00a0%`;
   dialog.showModal();
 }
 function showBatteryInput() { $("battery-output").value = `${$("battery-input").value} %`; }
 $("battery-input").addEventListener("input", showBatteryInput);
 dialog.addEventListener("close", () => {
   if (dialog.returnValue === "save") record(Number($("battery-input").value), Date.now(), "typed");
+  if (dialog.returnValue === "car") {
+    const { percent, time } = state.car.last;
+    state.readings = preferCar(state.readings, { percent, time, source: "car", driven: state.odometer.at(time) });
+    save("readings", state.readings);
+  }
   dialog.returnValue = "";
   draw();
 });
@@ -524,6 +534,7 @@ function drawSettings() {
     }
   }
   const { connected, seen } = state.car;
+  $("car-name").textContent = state.car.name || "Ta voiture";
   $("car-badge").textContent = connected ? (seen ? "Connectée" : "En attente") : "Non connectée";
   $("car-badge").classList.toggle("ok", Boolean(connected && seen));
   $("car-text").textContent = connected
