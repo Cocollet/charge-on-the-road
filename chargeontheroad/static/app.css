@@ -83,6 +83,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .detail { display: flex; flex-direction: column; gap: 5px; padding: 2px 16px 14px; font-size: 14px; color: var(--cc-text-soft); }
 .detail .plan-note { color: var(--cc-text); font-weight: 500; }
 .detail .button { align-self: flex-start; margin-top: 6px; }
+.stops .off:not(.open) > .head { opacity: 0.55; }
 .group summary { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 16px; border-bottom: 1px solid var(--cc-line); background: var(--cc-surface); font-size: 14px; font-weight: 600; cursor: pointer; list-style: none; }
 .group summary::-webkit-details-marker { display: none; }
 .group summary span { flex: 1; }

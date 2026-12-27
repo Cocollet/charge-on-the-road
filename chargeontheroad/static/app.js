@@ -39,6 +39,7 @@ const state = {
   finding: false, // looking for a charger by name
   unfolded: false, // on a phone: the stops of the route chosen, under it
   stopAt: null, // when the person wants to stop, in ms
+  stopIn: "", // the choice made for it, in minutes
   stop: null, // id of the charger opened
   find: "",
   status: new Map(), // free points, by charger
@@ -490,17 +491,21 @@ function view(index = state.route, mine = state.mine) {
   const tooFull = (row) => !state.stopAt && !order.has(row.id) && row.id !== state.stop && ((row.low ? row.recharged : row.arrival) ?? 0) > chargeTo - 20;
   const useless = rows.filter(tooFull);
   const { kept, hidden } = sortOut(rows.filter((row) => !useless.includes(row)), maxDetourMin);
-  let { reachable, later } = sortOut(markCheapest(markExtraCharges(kept, left, level, per100, levels)), maxDetourMin);
+  let { reachable, later } = sortOut(markExtraCharges(kept, left, level, per100, levels), maxDetourMin);
   const every = [...reachable, ...later, ...hidden, ...useless];
-  if (state.stopAt) { // the chargers met about when the person wants to stop
-    reachable = [...reachable, ...later].filter((row) => Math.abs(start + row.seconds * 1000 - state.stopAt) <= AROUND_MS && (!row.low || row.recharged > atStop));
+  if (state.stopAt) { // the whole way in one list: the time only tells where to look
+    reachable = [...reachable, ...later].map((row) => ({ ...row, off: Math.abs(start + row.seconds * 1000 - state.stopAt) }));
     later = [];
+  } else { // when it has to be: not on a battery still half full, nor where it costs one more charge
+    const right = reachable.filter((row) => order.has(row.id) || row.id === state.stop || (!row.extraCharges && (row.arrival ?? 0) <= 50));
+    if (right.length) reachable = right;
   }
+  reachable = markCheapest(reachable);
   const why = plan || level === null ? null
     : mine.add.length && planCharges(all.filter((row) => usable(row) && !mine.add.includes(row.id)), left, level, per100, levels) ? { kind: "mine" }
       : whyNoPlan(all.filter(usable), left, level, per100, levels);
   const seconds = r.seconds === null ? null : r.seconds - secondsAt(r.profile, alongM); // driving only, without the stops
-  return { rows: every, useless, kept, reachable, later, hidden: state.stopAt ? [] : hidden, plan, why, order, left, seconds, start };
+  return { rows: every, useless, kept, reachable, later, hidden, plan, why, order, left, seconds, start };
 }
 
 /** What touching « Ajouter » would do for a charger that is not in the plan. */
@@ -644,7 +649,9 @@ function drawList(found) {
     return;
   }
   const sorted = state.settings.sort === "price" ? byPrice : (rows) => rows;
-  sync($("stops"), sorted(found.reachable).map((row) => line(row, found)));
+  // By price, the chargers met at the right time come first
+  const [inTime, others] = [found.reachable.filter((row) => onTime(row)), found.reachable.filter((row) => !onTime(row))];
+  sync($("stops"), [...(state.settings.sort === "price" ? [...byPrice(inTime), ...byPrice(others)] : found.reachable)].map((row) => line(row, found)));
   $("later").querySelector("summary span").textContent = found.reachable.length ? "Après une recharge" : "Plus loin, ou trop juste";
   for (const [id, rows] of [["later", found.later], ["hidden-stops", found.hidden]]) {
     $(id).hidden = !rows.length;
@@ -656,22 +663,31 @@ function drawList(found) {
   if (!alone && $("later").dataset.opened) { $("later").open = false; delete $("later").dataset.opened; }
 }
 
-/** « Arrêt quand il faut », or a time that stays the same while the car goes on. */
+const onTime = (row) => !state.stopAt || row.off <= AROUND_MS;
+
+/** « Arrêt quand il faut », or a delay that shrinks as the car goes on. */
 function drawStopIn(results) {
-  const { stopAt } = state, select = $("stop-in");
+  const { stopAt, stopIn } = state, select = $("stop-in");
   select.hidden = Boolean(results);
   $("list-count").hidden = !results;
-  const choice = (value, text) => Object.assign(make("option", text), { value });
-  sync(select, [
-    choice("", "Arrêt quand il faut"), ...(stopAt ? [choice("set", `Arrêt vers ${clock(stopAt)}`)] : []),
-    ...[15, 30, 45, 60, 90, 120, 150, 180].map((minutes) => choice(minutes, `Arrêt dans ${duration(minutes * 60)}`)),
-  ]);
-  select.value = stopAt ? "set" : "";
+  const choice = (minutes) => {
+    const seconds = String(minutes) === stopIn && stopAt ? Math.max(60, (stopAt - Date.now()) / 1000) : minutes * 60;
+    return Object.assign(make("option", `Arrêt dans ${duration(seconds).replace(/\u00a000$/, "")}`), { value: minutes });
+  };
+  sync(select, [Object.assign(make("option", "Arrêt quand il faut"), { value: "" }), ...[15, 30, 45, 60, 90, 120, 150, 180].map(choice)]);
+  select.value = stopAt ? stopIn : "";
+}
+
+/** Brings the list to the first charger met at the time chosen, or to the closest one. */
+function showOnTime() {
+  const { reachable } = view(), list = $("list");
+  const first = reachable.find((row) => onTime(row)) ?? [...reachable].sort((a, b) => a.off - b.off)[0];
+  const item = state.stopAt && state.settings.sort === "time" && first && list.querySelector(`[data-stop="${CSS.escape(first.id)}"]`);
+  list.scrollTop = item ? list.scrollTop + item.getBoundingClientRect().top - list.getBoundingClientRect().top - $("list-head").offsetHeight : 0;
 }
 
 function emptyText(found) {
   if (state.busy && !found) return state.busy;
-  if (found && state.stopAt) return `Aucune borne vers ${clock(state.stopAt)}.`;
   if (!found) return "Choisis une destination pour voir les bornes du trajet.";
   if (!found.later.length && found.useless.length) return `Aucune borne utile pour l’instant : la batterie sera encore au-dessus de ${percent(state.settings.chargeTo - 20)}.`;
   if (!found.later.length) return found.hidden.length ? "Toutes les bornes du trajet demandent un détour plus long." : "Aucune borne connue sur ce trajet.";
@@ -714,7 +730,7 @@ function resultLine({ stop, routes }) {
 
 /** One charger: a line to touch, and all there is to know when it is open. */
 function line(row, found) {
-  const item = make("li", null, row.id === state.stop ? "open" : ""), button = make("button", null, "head");
+  const item = make("li", null, [row.id === state.stop && "open", !onTime(row) && "off"].filter(Boolean).join(" ")), button = make("button", null, "head");
   item.dataset.stop = row.id;
   button.type = "button";
   button.setAttribute("aria-expanded", String(row.id === state.stop));
@@ -1264,11 +1280,10 @@ $("departure-day").addEventListener("change", ({ target }) => {
 });
 $("departure-time").addEventListener("change", ({ target }) => { state.options.departure = Number(target.value); draw(); });
 $("stop-in").addEventListener("change", ({ target }) => {
-  if (target.value !== "set") state.stopAt = target.value ? Date.now() + Number(target.value) * 60000 : null;
-  state.stop = null;
+  Object.assign(state, { stopIn: target.value, stopAt: target.value ? Date.now() + Number(target.value) * 60000 : null, stop: null });
   draw();
-  $("list").scrollTop = 0;
-  if (state.stopAt) { measure(view().reachable.slice(0, 40).map((row) => row.id)); readStatus(); }
+  showOnTime();
+  if (state.stopAt) { measure(view().reachable.filter((row) => onTime(row)).slice(0, 40).map((row) => row.id)); readStatus(); }
 });
 $("max-detour").addEventListener("change", (event) => { set("maxDetourMin", Number(event.target.value)); draw(); });
 $("min-power").addEventListener("change", (event) => {
