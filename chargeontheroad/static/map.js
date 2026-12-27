@@ -25,7 +25,7 @@ export class TripMap {
     this.element = element;
     this.on = on;
     this.map = new maps.Map(element, {
-      center: { lat: 46.8, lng: 4.5 }, zoom: 6, disableDefaultUI: true, gestureHandling: "greedy",
+      center: { lat: 46.8, lng: 4.5 }, zoom: 6, isFractionalZoomEnabled: true, disableDefaultUI: true, gestureHandling: "greedy",
       zoomControl: matchMedia("(min-width: 900px)").matches, clickableIcons: false, colorScheme: dark ? "DARK" : "LIGHT",
     });
     this.map.addListener("click", () => on.empty());
