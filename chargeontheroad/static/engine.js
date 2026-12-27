@@ -267,7 +267,7 @@ export function planCharges(rows, totalM, percent, per100km, { atStop, atEnd, mo
         target = Math.max(level, most);
         const seconds = chargeSeconds(level, target, row.powerKw, car);
         const money = energy(level, target, car) * (row.price ?? ASSUMED_PRICE) + feesCost(row, seconds / 60);
-        const early = wanted[i] ? 0 : Math.max(0, level - LOW_ENOUGH); // a euro for each percent too many
+        const early = wanted[i] ? 0 : Math.max(0, level - LOW_ENOUGH) * 5; // euros: no price makes up for it
         spent += early + 1000 + ((seconds + STOP_S + detour[i]) / 60) * EURO_PER_MINUTE + money; // 1000: one stop less wins over everything
       }
       for (let j = i + 1; j <= end; j++) {

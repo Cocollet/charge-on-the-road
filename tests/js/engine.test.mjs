@@ -119,6 +119,13 @@ test("two charges needed: both are made on a low battery, not a small one early 
   assert.ok(found.stops.every((s) => s.from >= 15 && s.from <= 50), JSON.stringify(found.stops.map((s) => s.from)));
 });
 
+test("not even a very low price is worth a stop on a battery still at 60 %", () => {
+  const rows = upcoming(long(stop("cheap", 138, 0.22), stop("low", 215, 0.6), stop("next", 415, 0.5)), 0, 100, 29, 10);
+  assert.deepEqual(plan(rows, 603, 100, { atStop: 10 }).stops.map((s) => s.id), ["low", "next"]);
+  const alone = upcoming(long(stop("cheap", 138, 0.22), stop("next", 415, 0.5)), 0, 100, 29, 10);
+  assert.deepEqual(plan(alone, 603, 100, { atStop: 10 }).stops.map((s) => s.id), ["cheap", "next"]);
+});
+
 test("a stop asked for is kept, even when it adds a charge", () => {
   const rows = upcoming(long(stop("a", 100, 0.6), stop("b", 200, 0.5), stop("c", 220, 0.4)), 0, 100, 29, 15);
   const ids = (required) => plan(rows, 400, 100, { required })?.stops.map((s) => s.id);
