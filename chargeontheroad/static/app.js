@@ -926,16 +926,18 @@ function drawMap(found) {
 
 // ---------------------------------------------------------------- places
 
+const HERE = { id: null, name: "Ta position actuelle" };
 let session = crypto.randomUUID();
 let typing = null;
 let asked = 0;
 let field = "destination"; // the one being filled: both share the list of places found
 const searchDialog = $("search-dialog");
 
-let chosenNow = new Set(); // since the search was opened
+let before = null; // what the search started from: leaving it without « Voir le trajet » changes nothing
 
 function openSearch() {
-  chosenNow = new Set();
+  before = { origin: state.origin, destination: state.destination, options: { ...state.options } };
+  searchDialog.returnValue = "";
   drawOptions(state.trip ? view() : null);
   if (!searchDialog.open) searchDialog.showModal();
   $("destination").focus();
@@ -945,6 +947,8 @@ $("search-open").addEventListener("click", openSearch);
 $("search-close").addEventListener("click", () => searchDialog.close());
 
 const typed = (name) => $(name).value.trim();
+/** Offered for an empty departure, before anything is typed. */
+const suggested = () => (field === "origin" && (!typed("origin") || state.origin) ? [HERE] : []);
 /** Text typed without choosing one of the places found. */
 const undecided = (name) => Boolean(typed(name)) && typed(name) !== state[name]?.name;
 
@@ -954,14 +958,14 @@ for (const name of ["origin", "destination"]) {
     clearTimeout(typing);
     asked++;
     const text = typed(name);
-    if (text.length < 3) { showPlaces([]); return; }
+    if (text.length < 3) { showPlaces(suggested()); return; }
     typing = setTimeout(() => search(text), 350);
   });
   // Coming back to a text that was left undecided: its places again
   $(name).addEventListener("focus", () => {
     if (field === name && $("places").children.length) return;
     field = name;
-    showPlaces([]);
+    showPlaces(suggested());
     if (undecided(name)) search(typed(name));
   });
 }
@@ -969,15 +973,16 @@ for (const name of ["origin", "destination"]) {
 $("search-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const first = $("places").querySelector("button");
-  if (first) first.click();
+  if (first && undecided(field)) first.click();
   else if (!typed("destination") || undecided("destination")) $("destination").focus();
   else if (undecided("origin")) $("origin").focus();
-  else searchDialog.close();
+  else searchDialog.close("go");
 });
 
 /** Only what was chosen counts: the fields say it again, and the trip follows if it changed. */
 searchDialog.addEventListener("close", () => {
-  if (!typed("origin")) state.origin = null; // emptied: back to the current position
+  if (searchDialog.returnValue !== "go") Object.assign(state, before);
+  else if (!typed("origin")) state.origin = null; // emptied: back to the current position
   for (const name of ["origin", "destination"]) $(name).value = state[name]?.name ?? "";
   asked++;
   showPlaces([]);
@@ -1013,7 +1018,7 @@ async function search(text) {
 }
 
 function showPlaces(places) {
-  $("places-source").hidden = !places.length;
+  $("places-source").hidden = !places.some((place) => place.id);
   $("places").replaceChildren(...places.map((place) => {
     const item = make("li"), button = make("button");
     button.type = "button";
@@ -1025,23 +1030,20 @@ function showPlaces(places) {
   }));
 }
 
+/** Chosen, but nothing starts yet: the departure, the time and the battery can still be set. */
 function take(place) {
-  const other = field === "origin" ? "destination" : "origin";
-  state[field] = { id: place.id, name: place.name };
+  state[field] = place.id ? { id: place.id, name: place.name } : null;
   asked++;
   session = crypto.randomUUID();
-  $(field).value = place.name;
+  $(field).value = state[field]?.name ?? "";
   showPlaces([]);
   searchProblem(null);
-  // The destination shown may be that of the last trip: let the person change it
-  chosenNow.add(field);
-  if (undecided(other) || !chosenNow.has("destination")) {
+  const other = field === "origin" ? "destination" : "origin";
+  if (undecided(other) || !typed("destination")) {
     $(other).focus(); // finds its places again
     $(other).select();
     if (undecided(other)) searchProblem(other === "origin" ? "Choisis aussi le départ dans la liste." : "Choisis aussi l’arrivée dans la liste.");
-    return;
-  }
-  searchDialog.close();
+  } else document.activeElement.blur(); // the keyboard would hide the rest
 }
 
 async function readShared() {
