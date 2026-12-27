@@ -653,7 +653,10 @@ let asked = 0;
 let field = "destination"; // the one being filled: both share the list of places found
 const searchDialog = $("search-dialog");
 
+let chosenNow = new Set(); // since the search was opened
+
 function openSearch() {
+  chosenNow = new Set();
   if (!searchDialog.open) searchDialog.showModal();
   $("destination").focus();
   $("destination").select();
@@ -687,7 +690,9 @@ $("search-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const first = $("places").querySelector("button");
   if (first) first.click();
-  else if (!undecided("origin") && !undecided("destination")) searchDialog.close();
+  else if (!typed("destination") || undecided("destination")) $("destination").focus();
+  else if (undecided("origin")) $("origin").focus();
+  else searchDialog.close();
 });
 
 /** Only what was chosen counts: the fields say it again, and the trip follows if it changed. */
@@ -745,8 +750,11 @@ function take(place) {
   $(field).value = place.name;
   showPlaces([]);
   searchProblem(null);
-  if (undecided(other) || !state.destination) {
+  // The destination shown may be that of the last trip: let the person change it
+  chosenNow.add(field);
+  if (undecided(other) || !chosenNow.has("destination")) {
     $(other).focus(); // finds its places again
+    $(other).select();
     if (undecided(other)) searchProblem(other === "origin" ? "Choisis aussi le départ dans la liste." : "Choisis aussi l’arrivée dans la liste.");
     return;
   }
