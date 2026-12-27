@@ -3,7 +3,7 @@ const CACHE = "shell-__VERSION__";
 const SHARED = "/shared-text";
 const SHELL = [
   "/", "/manifest.webmanifest", "/static/tokens.css", "/static/app.css", "/static/app.js", "/static/engine.js",
-  "/static/map.js",
+  "/static/map.js", "/static/text.js",
   "/static/icon.svg", "/static/fonts/inter-latin-400-normal.woff2", "/static/fonts/inter-latin-500-normal.woff2",
   "/static/fonts/inter-latin-600-normal.woff2", "/static/fonts/lora-latin-600-normal.woff2",
 ];

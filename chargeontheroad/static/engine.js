@@ -10,6 +10,7 @@ const FRESH_MS = 15 * 60 * 1000;
 const STOP_S = 240; // parking, plugging in, paying
 const EURO_PER_MINUTE = 0.5; // ten minutes lost are not worth five euros saved
 const ASSUMED_PRICE = 0.75; // to compare a charger without a known price, never shown nor added up
+const LEFT_VALUE = 0.35; // euros per kWh still in the battery at the destination, to compare plans
 const LOSSES = 1.08;
 // Battery that can be used, and charging power by level: rounded from a large electric SUV
 export const CAR = { usableKwh: 79, curve: [[0, 130], [10, 175], [30, 175], [50, 140], [60, 115], [70, 95], [80, 70], [90, 40], [100, 12]] };
@@ -118,8 +119,29 @@ export function batteryNow(readings, driven, per100km, now) {
   return { percent, ageMs: now - last.time, source: last.source, estimated: !fresh && km > 1 };
 }
 
-/** The chargers ahead, in the order they are met. */
-export function upcoming(route, alongM, percent, per100km, atStop) {
+/** Price of a charger at a given time (ms). `price` is in euros, to compare and add up; `local` is what
+    the driver sees at the charger. */
+export function priceAt(stop, time) {
+  let line = null;
+  for (const entry of stop.prices ?? []) if (!line || entry.from * 1000 <= time) line = entry;
+  if (!line || line.price === null) return { price: null, local: null, currency: "EUR", fees: [], euros: 1 };
+  const euros = stop.euros ?? 1;
+  return { price: line.price * euros, local: line.price, currency: line.currency ?? "EUR", fees: line.fees ?? [], euros };
+}
+
+/** What comes on top of the energy for a charge this long, in euros. Fees due only when staying plugged
+    in afterwards, or when the site is crowded, are told but not counted. */
+export function feesCost(row, minutes) {
+  let total = 0;
+  for (const fee of row.fees ?? []) {
+    if (fee.kind === "flat") total += fee.amount;
+    if (fee.kind === "time") total += Math.max(0, Math.min(minutes, fee.to ?? Infinity) - fee.from) * (fee.amount / 60);
+  }
+  return total * (row.euros ?? 1);
+}
+
+/** The chargers ahead, in the order they are met. `start`: when the car leaves where it is, in ms. */
+export function upcoming(route, alongM, percent, per100km, atStop, start = 0) {
   const now = secondsAt(route.profile, alongM);
   return route.stops
     .filter((stop) => stop.alongM > alongM - PASSED_M)
@@ -128,8 +150,25 @@ export function upcoming(route, alongM, percent, per100km, atStop) {
       const detour = stop.detourSeconds / 2;
       const seconds = Math.max(0, secondsAt(route.profile, stop.alongM) - now) + detour;
       const arrival = percent === null ? null : percent - used(meters, detour, per100km);
-      return { ...stop, meters, seconds, arrival, low: arrival !== null && arrival < atStop, cheapest: false, extraCharges: 0 };
+      return {
+        ...stop, ...priceAt(stop, start + seconds * 1000), meters, seconds, arrival, wait: 0,
+        low: arrival !== null && Math.round(arrival) < atStop, cheapest: false, extraCharges: 0,
+      };
     });
+}
+
+/** With the stops of a plan made before: later arrivals, the price at that time and the battery left. A
+    charger that the car can reach right away keeps its own time: it is another choice for the first stop. */
+export function afterPlan(rows, plan, per100km, start) {
+  if (!plan?.stops.length) return rows;
+  return rows.map((row) => {
+    const before = plan.stops.filter((stop) => stop.meters < row.meters && stop.id !== row.id);
+    if (!before.length || (!row.low && !plan.stops.some((stop) => stop.id === row.id))) return row;
+    const last = before[before.length - 1];
+    const wait = before.reduce((sum, stop) => sum + stop.spent, 0);
+    const recharged = last.to - used(row.meters - last.meters, (last.detourSeconds + row.detourSeconds) / 2, per100km);
+    return { ...row, ...priceAt(row, start + (row.seconds + wait) * 1000), wait, recharged };
+  });
 }
 
 const used = (meters, detourSeconds, per100km) => ((meters + detourSeconds * DETOUR_SPEED) / 1000) * (per100km / 100);
@@ -160,23 +199,23 @@ function chargesAfter(rows, totalM, per100km, { atStop, atEnd, most }) {
 
 /** The cheapest charger within reach, among those that do not add a stop to the trip. */
 export function markCheapest(rows) {
-  const eligible = rows.filter((row) => !row.low && row.price !== null && !row.extraCharges);
+  const eligible = rows.filter((row) => !row.low && !row.down && row.price !== null && !row.extraCharges);
   if (eligible.length < 2) return rows;
   const best = eligible.reduce((a, b) => (b.price < a.price ? b : a));
   return rows.map((row) => (row === best ? { ...row, cheapest: true } : row));
 }
 
-/** Within reach now, after a charge, and left out because of the detour. */
+/** Within reach with the battery to keep, after a charge, and left out because of the detour. */
 export function sortOut(rows, maxDetourMin) {
   const kept = rows.filter((row) => row.detourSeconds <= maxDetourMin * 60 + 30);
   const hidden = rows.filter((row) => !kept.includes(row));
-  const reachable = kept.filter((row) => row.arrival === null || row.arrival > 1);
-  const later = kept.filter((row) => !reachable.includes(row));
+  const reachable = kept.filter((row) => !row.low);
+  const later = kept.filter((row) => row.low);
   return { kept, reachable, later, hidden };
 }
 
 export function byPrice(rows) {
-  const group = (row) => (row.low ? 2 : 0) + (row.extraCharges ? 1 : 0);
+  const group = (row) => (row.down ? 2 : 0) + (row.extraCharges ? 1 : 0);
   return [...rows].sort((a, b) => group(a) - group(b) || (a.price ?? 99) - (b.price ?? 99) || a.meters - b.meters);
 }
 
@@ -192,24 +231,19 @@ export function chargeSeconds(from, to, powerKw, car = CAR) {
   return seconds;
 }
 
-/** The stops to make: as few as possible, then the best mix of time and price. Null when the known
-    chargers are not enough. Levels are handled percent by percent. */
-export function planCharges(rows, totalM, percent, per100km, { atStop, atEnd, most }, car = CAR) {
+/** The stops to make: as few as possible, then the best mix of time and price, each charge going to
+    `most` %. `required`: ids of stops the person wants. When the level wanted at the destination cannot
+    be reached, the plan that comes closest, with `short`. Null when the known chargers are not enough.
+    Levels are handled percent by percent. */
+export function planCharges(rows, totalM, percent, per100km, { atStop, atEnd, most, required = [] }, car = CAR) {
   if (percent === null) return null;
   const n = rows.length, end = n + 1, size = 101;
   const cost = new Float64Array((n + 2) * size).fill(Infinity);
   const from = new Int32Array((n + 2) * size).fill(-1), left = new Int16Array((n + 2) * size);
   const meters = [0, ...rows.map((row) => row.meters), totalM];
   const detour = [0, ...rows.map((row) => row.detourSeconds), 0];
-  const tables = new Map(); // charging time from 0 to each percent, by power
-  const table = (kw) => {
-    if (!tables.has(kw)) {
-      const sums = [0];
-      for (let level = 0; level < 100; level++) sums.push(sums[level] + chargeSeconds(level, level + 1, kw, car));
-      tables.set(kw, sums);
-    }
-    return tables.get(kw);
-  };
+  const wanted = [false, ...rows.map((row) => required.includes(row.id)), false];
+  const lowest = Math.min(atStop, 1);
   const start = Math.min(100, Math.max(0, Math.floor(percent)));
   cost[start] = 0;
   for (let i = 0; i <= n; i++) {
@@ -217,46 +251,71 @@ export function planCharges(rows, totalM, percent, per100km, { atStop, atEnd, mo
     for (let level = 0; level < size; level++) {
       const here = cost[i * size + level];
       if (here === Infinity) continue;
-      const targets = i === 0 ? [level] : [];
-      if (row) for (let t = Math.ceil((level + 10) / 5) * 5; t <= most; t += 5) targets.push(t);
-      for (const target of targets) {
-        let spent = here;
-        if (row) {
-          const time = table(row.powerKw)[target] - table(row.powerKw)[level] + STOP_S + detour[i];
-          const money = energy(level, target, car) * (row.price ?? ASSUMED_PRICE);
-          spent += 1000 + (time / 60) * EURO_PER_MINUTE + money; // 1000: one stop less wins over everything
-        }
-        for (let j = i + 1; j <= end; j++) {
-          const gap = meters[j] - meters[i];
-          if (target - used(gap, 0, per100km) < Math.min(atStop, atEnd)) break;
-          const arrival = Math.floor(target - used(gap, (detour[i] + detour[j]) / 2, per100km));
-          if (arrival < (j === end ? atEnd : atStop)) continue;
+      let target = level, spent = here;
+      if (row) {
+        if (level + 5 > most && !wanted[i]) continue;
+        target = Math.max(level, most);
+        const seconds = chargeSeconds(level, target, row.powerKw, car);
+        const money = energy(level, target, car) * (row.price ?? ASSUMED_PRICE) + feesCost(row, seconds / 60);
+        spent += 1000 + ((seconds + STOP_S + detour[i]) / 60) * EURO_PER_MINUTE + money; // 1000: one stop less wins over everything
+      }
+      for (let j = i + 1; j <= end; j++) {
+        const gap = meters[j] - meters[i];
+        if (target - used(gap, 0, per100km) < lowest) break;
+        const arrival = Math.floor(target - used(gap, (detour[i] + detour[j]) / 2, per100km));
+        if (arrival >= (j === end ? 1 : atStop)) {
           const at = j * size + arrival;
           if (spent < cost[at]) { cost[at] = spent; from[at] = i * size + level; left[at] = target; }
         }
+        if (wanted[j]) break; // not one to drive past
       }
     }
   }
-  let best = -1;
+  let best = -1, least = Infinity;
   for (let level = 0; level < size; level++) {
     const at = end * size + level;
-    if (cost[at] < Infinity && (best < 0 || cost[at] < cost[best])) best = at;
+    if (cost[at] === Infinity) continue;
+    // Never enough at the end: the most. Enough: the cheapest, what is left in the battery being worth something
+    const value = cost[at] - energy(0, level, car) * LEFT_VALUE;
+    if (best < 0 || best % size < atEnd || value < least) { best = at; least = value; }
   }
   if (best < 0) return null;
+  const plan = { stops: [], seconds: 0, cost: 0, unknownPrices: 0, arrival: best % size, short: best % size < atEnd };
   const stops = [];
   for (let at = best; from[at] >= 0; at = from[at]) {
     const i = Math.floor(from[at] / size), level = from[at] % size;
     if (i > 0) stops.unshift({ row: rows[i - 1], from: level, to: left[at] });
   }
-  const plan = { stops: [], seconds: 0, cost: 0, unknownPrices: 0 };
   for (const { row, from: low, to } of stops) {
     const seconds = Math.round(chargeSeconds(low, to, row.powerKw, car));
-    const money = row.price === null ? null : energy(low, to, car) * row.price;
-    plan.stops.push({ id: row.id, from: low, to, seconds, cost: money });
-    plan.seconds += seconds + STOP_S + row.detourSeconds;
+    const money = row.price === null ? null : energy(low, to, car) * row.price + feesCost(row, seconds / 60);
+    const spent = seconds + STOP_S + row.detourSeconds;
+    plan.stops.push({ id: row.id, meters: row.meters, detourSeconds: row.detourSeconds, from: low, to, seconds, spent, cost: money });
+    plan.seconds += spent;
     if (money === null) plan.unknownPrices++; else plan.cost += money;
   }
   return plan;
+}
+
+/** Why there is no plan: not enough battery for the first charger, or no charger over a long stretch. */
+export function whyNoPlan(rows, totalM, percent, per100km, { atStop, most }) {
+  if (percent === null) return null;
+  const need = (row) => Math.ceil(atStop + used(row.meters, row.detourSeconds / 2, per100km));
+  if (!rows.some((row) => percent >= need(row))) {
+    if (!rows.length) return { kind: "none" };
+    const first = rows.reduce((a, b) => (need(b) < need(a) ? b : a));
+    return { kind: "start", need: need(first), meters: first.meters };
+  }
+  // As far as the car gets from one charger to the next
+  let reached = Math.max(...rows.filter((row) => percent >= need(row)).map((row) => row.meters));
+  for (const row of rows) {
+    if (row.meters <= reached) continue;
+    const near = rows.some((r) => r.meters <= reached
+      && most - used(row.meters - r.meters, (row.detourSeconds + r.detourSeconds) / 2, per100km) >= atStop);
+    if (near) reached = row.meters;
+  }
+  const next = rows.find((row) => row.meters > reached);
+  return { kind: "gap", from: reached, to: next?.meters ?? totalM };
 }
 
 const energy = (from, to, car) => ((to - from) / 100) * car.usableKwh * LOSSES;

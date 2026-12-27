@@ -6,11 +6,13 @@ left on arrival, price per kWh. A web app for one phone, to look at while Waze o
 - **On the route, not around you.** Chargers on the other side of the motorway or behind a long detour are left out.
 - **The price is shown when it is public**, and says "unknown" otherwise. It is never guessed.
 - **It keeps working without a network**: the list, the distances and the battery estimate stay on the phone.
-- **As few charges as possible, then the best price.** A cheap charger that would cost one more stop says so.
+- **As few charges as possible, then the best price.** A cheap charger that would cost one more stop says so,
+  and you can change any stop: the rest of the plan follows.
+- **How many points are free right now**, where the operator says so.
 - **Nothing about your trips is stored on the server.** Route and position live in its memory only.
   Google gets the route; OpenStreetMap's public server gets the position of the chargers along it.
 
-The interface is in French. First version: France only, because its price data is open. See the
+The interface is in French. France and Switzerland for now, because their data is open. See the
 [milestones](../../milestones) for what comes next.
 
 ## Where the data comes from
@@ -19,12 +21,17 @@ The interface is in French. First version: France only, because its price data i
 |---|---|---|
 | Chargers in France | [Consolidated IRVE file](https://transport.data.gouv.fr/), transport.data.gouv.fr | Licence Ouverte 2.0 |
 | Prices in France | [QualiCharge tariffs](https://www.data.gouv.fr/), data.gouv.fr | Licence Ouverte 2.0 |
+| Free points in France | [Dynamic IRVE file](https://transport.data.gouv.fr/), transport.data.gouv.fr | Licence Ouverte 2.0 |
+| Chargers, prices and free points in Switzerland | [Charging points for electric cars](https://opendata.swiss/en/dataset/ladestationen-fuer-elektroautos), Swiss Federal Office of Energy and operators | Non-commercial use, source named |
+| Franc to euro | European Central Bank reference rate | Source named |
+| Names of cities | [GeoNames](https://www.geonames.org/) | CC BY 4.0 |
 | Motorway service areas, food, toilets and shops nearby | [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors | ODbL |
 | Temperature | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0 |
 | Route, traffic, detours, place search | Google Maps Platform, with your own key | Google terms |
 | Battery level (optional) | Škoda public API, with your own key | Škoda terms |
 
-Open data is refreshed every night. Prices are the public ones, for a payment without subscription.
+Open data is refreshed every night, free points every five minutes while a trip is open. Not every operator
+reports to these sources yet. Prices are the public ones, for a payment without subscription.
 On 27 December 2026, about half of the French points of 150 kW and more had one.
 
 ## Try it
@@ -68,7 +75,7 @@ Google Cloud console too: that is the only real limit.
 | `chargeontheroad/tariffs.py` | price of a tariff at a given time |
 | `chargeontheroad/google.py`, `vehicle.py`, `weather.py` | outside services |
 | `chargeontheroad/static/engine.js` | position, time, battery and charging plan, computed on the phone |
-| `chargeontheroad/static/map.js` | the map |
+| `chargeontheroad/static/map.js`, `text.js` | the map, the words |
 | `chargeontheroad/static/app.js` | the screens |
 
 ```sh
