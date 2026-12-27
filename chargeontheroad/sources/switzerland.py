@@ -96,7 +96,8 @@ def parse_locations(rows: Iterable[dict], tariffs: dict[str, dict]) -> list[Site
         name = str(row.get("name") or row.get("address") or "")
         network = OPERATORS.get(party) or network_name(operator, party, name)
         town = re.sub(r"^\d{4}\s+", "", str(row.get("city") or "")).strip()
-        label = place_name(" ".join(name.split()), network, town)
+        name = re.sub(r"^joya\s+", "", " ".join(name.split()), flags=re.IGNORECASE)  # an app, not a place
+        label = place_name(name, network, town)
         sites.append(Site(_key(row, row.get("id")), label, network, lat, lng, list(groups.values()), town))
     return merge_sites(sites)
 

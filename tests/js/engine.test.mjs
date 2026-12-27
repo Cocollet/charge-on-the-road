@@ -112,6 +112,13 @@ test("plans as few stops as possible, then the cheapest ones, each charged to th
   assert.ok(plan(upcoming(route, 0, 100, 29, 15), 690, 100, { most: 90 }).stops.every((s) => s.to === 90));
 });
 
+test("two charges needed: both are made on a low battery, not a small one early on", () => {
+  const every = Array.from({ length: 48 }, (_, i) => stop(`${i}`, 10 + i * 12, 0.55 + (i % 5) / 50));
+  const found = plan(upcoming(long(...every), 0, 100, 29, 15), 603, 100);
+  assert.equal(found.stops.length, 2);
+  assert.ok(found.stops.every((s) => s.from >= 15 && s.from <= 50), JSON.stringify(found.stops.map((s) => s.from)));
+});
+
 test("a stop asked for is kept, even when it adds a charge", () => {
   const rows = upcoming(long(stop("a", 100, 0.6), stop("b", 200, 0.5), stop("c", 220, 0.4)), 0, 100, 29, 15);
   const ids = (required) => plan(rows, 400, 100, { required })?.stops.map((s) => s.id);

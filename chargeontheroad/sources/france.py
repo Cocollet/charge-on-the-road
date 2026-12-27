@@ -251,6 +251,9 @@ def place_name(station: str, network: str, town: str = "") -> str:
         # Codes of the operator, the country, the network again, the town (added at the end)
         if not part or re.fullmatch(r"(?:fast|max|france|\d+|[A-Z]{3,}_?\d+)", part, re.IGNORECASE):
             continue
+        # The charger rather than the place: « DC 360 kW N° 1 »
+        if re.search(r"\d\s*kw\b|\bn°\s*\d", part, re.IGNORECASE):
+            continue
         # « LFR1866EVCP03 » only means something to the operator
         if " " not in part and len(re.findall(r"\d", part)) >= 4:
             continue

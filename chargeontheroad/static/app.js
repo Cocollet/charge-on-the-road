@@ -469,7 +469,7 @@ function view(index = state.route, mine = state.mine) {
     : mine.add.length && planCharges(all.filter((row) => usable(row) && !mine.add.includes(row.id)), left, level, per100, levels) ? { kind: "mine" }
       : whyNoPlan(all.filter(usable), left, level, per100, levels);
   const order = new Map((plan?.stops ?? []).map((stop, i) => [stop.id, { ...stop, number: i + 1 }]));
-  const seconds = r.seconds === null ? null : r.seconds - secondsAt(r.profile, alongM) + (plan?.seconds ?? 0);
+  const seconds = r.seconds === null ? null : r.seconds - secondsAt(r.profile, alongM); // driving only, without the stops
   return { rows: [...reachable, ...later, ...hidden], kept, reachable, later, hidden, plan, why, order, left, seconds, start };
 }
 
@@ -672,7 +672,7 @@ function summary(row, { order }) {
   const planned = order.get(row.id), name = make("strong", null, "name");
   if (planned) name.append(make("span", planned.number, "planned"));
   name.append(row.network);
-  const when = make("strong", tilde() + duration(row.seconds + row.wait), "when");
+  const when = make("strong", tilde() + duration(row.seconds), "when");
   const level = arrival(row, planned), left = make("span", level.text, `level ${level.kind}`);
   const price = make("strong", row.local === null ? "?" : money(row.local, row.currency), `price ${row.local === null ? "unknown" : row.cheapest ? "cheap" : ""}`);
   const info = make("span", `${row.powerKw} kW · `, "info"), free = availability(row, row.status);
@@ -808,16 +808,14 @@ function drawSheet(found) {
 }
 
 /** `others`: routes folded under this one; touching it shows them. */
-function routeLine(r, index, { plan, why, left, seconds, start }, others) {
+function routeLine(r, index, { plan, why, left, seconds }, others) {
   const button = make("button");
   button.type = "button";
   button.setAttribute("aria-pressed", String(index === state.route));
-  const end = [
-    plan && (plan.short ? `${percent(plan.arrival)} au plus` : percent(plan.arrival)), seconds !== null && `à ${clock(start + seconds * 1000)}`,
-  ].filter(Boolean).join(" ");
+  const end = plan ? `${percent(plan.arrival)} ${plan.short ? "au plus " : ""}à l’arrivée` : "";
   button.append(
     make("strong", routeName(r), "name"), make("strong", seconds === null ? "" : duration(seconds), "time"),
-    make("small", [kilometres(left), planText(plan, why)].join(" · "), "plan"), make("small", plan ? end : "", "end"),
+    make("small", [kilometres(left), planText(plan, why)].join(" · "), "plan"), make("small", end, "end"),
   );
   if (others) {
     button.classList.add("folded");
@@ -838,7 +836,7 @@ function planText(plan, why) {
   if (!plan.stops.length) return "sans recharge";
   // A stop without a known price must not make the route look cheap
   const cost = plan.unknownPrices === plan.stops.length ? "prix inconnu" : `${plan.unknownPrices ? "" : "~"}${Math.round(plan.cost)} €${plan.unknownPrices ? " + ?" : ""}`;
-  return `${plural(plan.stops.length, "arrêt", "arrêts")}, ${duration(plan.seconds)} · ${cost}`; // time lost at the stops, detours included
+  return `${plural(plan.stops.length, "arrêt", "arrêts")} · ${cost}`;
 }
 
 const HALF_HOUR = 30 * 60000;

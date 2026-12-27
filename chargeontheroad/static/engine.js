@@ -10,6 +10,7 @@ const FRESH_MS = 15 * 60 * 1000;
 const STOP_S = 240; // parking, plugging in, paying
 const EURO_PER_MINUTE = 0.5; // ten minutes lost are not worth five euros saved
 const ASSUMED_PRICE = 0.75; // to compare a charger without a known price, never shown nor added up
+const LOW_ENOUGH = 40; // percent: nobody stops to charge a battery that is still three quarters full
 const LEFT_VALUE = 0.35; // euros per kWh still in the battery at the destination, to compare plans
 const LOSSES = 1.08;
 // Battery that can be used, and charging power by level: rounded from a large electric SUV
@@ -231,8 +232,8 @@ export function chargeSeconds(from, to, powerKw, car = CAR) {
   return seconds;
 }
 
-/** The stops to make: as few as possible, then the best mix of time and price, each charge going to
-    `most` %. `required`: ids of stops the person wants. When the level wanted at the destination cannot
+/** The stops to make: as few as possible, met with a battery low enough, then the best mix of time and
+    price, each charge going to `most` %. `required`: ids of stops the person wants. When the level wanted at the destination cannot
     be reached, the plan that comes closest, with `short`. Null when the known chargers are not enough.
     Levels are handled percent by percent. */
 export function planCharges(rows, totalM, percent, per100km, { atStop, atEnd, most, required = [] }, car = CAR) {
@@ -257,7 +258,8 @@ export function planCharges(rows, totalM, percent, per100km, { atStop, atEnd, mo
         target = Math.max(level, most);
         const seconds = chargeSeconds(level, target, row.powerKw, car);
         const money = energy(level, target, car) * (row.price ?? ASSUMED_PRICE) + feesCost(row, seconds / 60);
-        spent += 1000 + ((seconds + STOP_S + detour[i]) / 60) * EURO_PER_MINUTE + money; // 1000: one stop less wins over everything
+        const early = wanted[i] ? 0 : Math.max(0, level - LOW_ENOUGH); // a euro for each percent too many
+        spent += early + 1000 + ((seconds + STOP_S + detour[i]) / 60) * EURO_PER_MINUTE + money; // 1000: one stop less wins over everything
       }
       for (let j = i + 1; j <= end; j++) {
         const gap = meters[j] - meters[i];

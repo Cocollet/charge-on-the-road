@@ -16,7 +16,7 @@ from .store import Store
 log = logging.getLogger(__name__)
 
 RETRY = timedelta(hours=1)
-READING = 3  # raise it when the files are read differently: the data is then read again at the next start
+READING = 4  # raise it when the files are read differently: the data is then read again at the next start
 AGENT = "charge-on-the-road (+https://github.com/Cocollet/charge-on-the-road)"
 
 

@@ -153,6 +153,12 @@ def test_place_names(station, network, name):
         ),
         ("Le Bourg, France", "Tesla", "1 Rue X, 25300 Le Bourg", "Le Bourg"),
         ("LFR1866EVCP03", "Lidl", "2 rue Y 25300 Le Bourg", "Le Bourg"),
+        (
+            "Garage du Test, DC 360 kW N° 1",
+            "eCarUp",
+            "Rue X 90100 Exempleville",
+            "Garage du Test, Exempleville",
+        ),
         ("Aire du Test", "Ionity", "A1", "Aire du Test"),
     ],
 )
