@@ -423,6 +423,7 @@ function drawDestination() {
   const level = battery();
   $("battery-value").textContent = level ? `${level.estimated ? "~" : ""}${Math.round(level.percent)} %` : "?";
   $("battery-meter").value = level?.percent ?? 0;
+  $("battery-edit").textContent = level ? "Corriger" : "Saisir";
   $("battery-note").textContent = level ? capital(batteryNote(level)) : "Indique le niveau affiché par la voiture.";
   const { minPowerKw, maxDetourMin } = state.settings;
   $("settings-summary").replaceChildren(`${minPowerKw} kW au moins`, make("br"), `${maxDetourMin} min de détour au plus`);

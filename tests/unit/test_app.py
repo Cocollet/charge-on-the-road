@@ -38,13 +38,16 @@ class Outside:
     def __init__(self):
         self.requests = []
         self.google_status = 200
+        self.details = []
 
     def __call__(self, request):
         self.requests.append(request)
         host, body = request.url.host, json.loads(request.content or b"{}")
         if host == "routes.googleapis.com":
             if self.google_status != 200:
-                return httpx.Response(self.google_status, json={"error": {"message": "secret detail"}})
+                return httpx.Response(
+                    self.google_status, json={"error": {"message": "secret detail", "details": self.details}}
+                )
             if body["routingPreference"] == "TRAFFIC_AWARE":
                 step = {"distanceMeters": 111195, "staticDuration": "3600s"}
                 route = {
@@ -154,6 +157,14 @@ def test_google_errors_never_show_their_detail(client, outside):
 
     assert answer.status_code == 503
     assert "secret" not in answer.text and "test-key" not in answer.text
+
+
+def test_a_refused_key_says_what_to_fix(client, outside, caplog):
+    outside.google_status, outside.details = 403, [{"reason": "API_KEY_SERVICE_BLOCKED"}, {"links": []}]
+    answer = plan(client)
+
+    assert "n’autorise pas cette API" in answer.json()["error"]
+    assert "API_KEY_SERVICE_BLOCKED" in caplog.text and "secret" not in caplog.text
 
 
 def test_the_car_is_asked_once_whatever_the_number_of_screens(client, outside):

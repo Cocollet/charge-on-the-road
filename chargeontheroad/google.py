@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass
 
 import httpx
 
 from .geo import Point, RouteLine, decode_polyline
 from .store import Store
+
+log = logging.getLogger(__name__)
+
+REFUSALS = {
+    "SERVICE_DISABLED": "Une API Google n’est pas activée dans le projet (Routes API ou Places API New).",
+    "API_KEY_SERVICE_BLOCKED": "La clé Google n’autorise pas cette API (Routes API ou Places API New).",
+    "API_KEY_INVALID": "La clé Google n’est pas valide.",
+    "API_KEY_IP_ADDRESS_BLOCKED": "La clé Google refuse l’adresse IP du serveur.",
+    "API_KEY_HTTP_REFERRER_BLOCKED": "La clé Google est limitée à des sites web, pas à un serveur.",
+    "BILLING_DISABLED": "La facturation n’est pas activée sur le projet Google.",
+    "RATE_LIMIT_EXCEEDED": "Quota Google atteint.",
+}
 
 ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
 PLACES_URL = "https://places.googleapis.com/v1/places:autocomplete"
@@ -117,8 +131,22 @@ class Google:
         except httpx.HTTPError as error:
             raise GoogleError("Google ne répond pas.") from error
         if response.status_code != 200:
-            raise GoogleError(f"Google a refusé la demande ({response.status_code}).")
+            reason = _reason(response)
+            log.warning(
+                "google refused a %s request: %s %s", kind, response.status_code, reason or "no reason"
+            )
+            raise GoogleError(REFUSALS.get(reason) or f"Google a refusé la demande ({response.status_code}).")
         return response.json()
+
+
+def _reason(response: httpx.Response) -> str | None:
+    """Google's code for the refusal. Its message stays out: it can name the project or the key."""
+    try:
+        details = response.json()["error"].get("details") or []
+        reasons = [d["reason"] for d in details if re.fullmatch(r"[A-Z_]{3,60}", str(d.get("reason")))]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return reasons[0] if reasons else None
 
 
 def parse_route(data: dict) -> Route:
