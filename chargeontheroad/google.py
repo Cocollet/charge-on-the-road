@@ -1,0 +1,153 @@
+"""Google Routes and Places. Results are used for the trip in progress and never written to disk."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import httpx
+
+from .geo import Point, RouteLine, decode_polyline
+from .store import Store
+
+ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
+PLACES_URL = "https://places.googleapis.com/v1/places:autocomplete"
+
+
+class GoogleError(Exception):
+    """Google could not answer; the message is safe to show."""
+
+
+@dataclass
+class Route:
+    line: RouteLine
+    seconds: float  # with traffic
+    profile: list[tuple[float, float]]  # metres from the start, seconds from the start with traffic
+    destination: Point
+
+    def seconds_at(self, along_m: float) -> float:
+        previous = self.profile[0]
+        for current in self.profile[1:]:
+            if along_m <= current[0]:
+                span = current[0] - previous[0]
+                ratio = (along_m - previous[0]) / span if span else 1.0
+                return previous[1] + (current[1] - previous[1]) * ratio
+            previous = current
+        return self.profile[-1][1]
+
+
+@dataclass(frozen=True)
+class Place:
+    id: str
+    name: str
+    detail: str
+
+
+class Google:
+    def __init__(self, client: httpx.AsyncClient, key: str, store: Store, max_traffic: int, max_basic: int):
+        self._client = client
+        self._key = key
+        self._store = store
+        self._max_traffic = max_traffic
+        self._max_basic = max_basic
+
+    async def route(self, origin: Point, destination: dict, heading: int | None = None) -> Route:
+        """Fastest route with traffic. `destination`: {"placeId": …} or {"lat": …, "lng": …}."""
+        start = _waypoint(origin)
+        if heading is not None:
+            start["location"]["heading"] = heading
+        body = {
+            "origin": start,
+            "destination": {"placeId": destination["placeId"]}
+            if destination.get("placeId")
+            else _waypoint((destination["lat"], destination["lng"])),
+            "travelMode": "DRIVE",
+            "routingPreference": "TRAFFIC_AWARE",
+            "languageCode": "fr",
+        }
+        fields = (
+            "routes.duration,routes.staticDuration,routes.polyline.encodedPolyline,"
+            "routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration"
+        )
+        data = await self._post(ROUTES_URL, body, fields, "traffic", self._max_traffic)
+        routes = data.get("routes")
+        if not routes or not routes[0].get("polyline"):
+            raise GoogleError("Aucun itinéraire trouvé vers cette destination.")
+        return parse_route(routes[0])
+
+    async def seconds_via(self, start: Point, stop: Point | None, end: Point) -> float | None:
+        """Driving time start → end, through the stop if any, without traffic; None if there is no route."""
+        body = {
+            "origin": _waypoint(start),
+            "destination": _waypoint(end),
+            "intermediates": [_waypoint(stop)] if stop else [],
+            "travelMode": "DRIVE",
+            "routingPreference": "TRAFFIC_UNAWARE",
+        }
+        data = await self._post(ROUTES_URL, body, "routes.duration", "basic", self._max_basic)
+        routes = data.get("routes")
+        return _seconds(routes[0].get("duration")) if routes else None
+
+    async def places(self, text: str, near: Point | None, session: str) -> list[Place]:
+        body: dict = {"input": text, "languageCode": "fr", "sessionToken": session}
+        if near:
+            circle = {"center": {"latitude": near[0], "longitude": near[1]}, "radius": 50_000}
+            body["locationBias"] = {"circle": circle}
+        fields = "suggestions.placePrediction.placeId,suggestions.placePrediction.structuredFormat"
+        data = await self._post(PLACES_URL, body, fields, "places", self._max_basic)
+        found = []
+        for suggestion in data.get("suggestions") or []:
+            prediction = suggestion.get("placePrediction") or {}
+            layout = prediction.get("structuredFormat") or {}
+            name = (layout.get("mainText") or {}).get("text")
+            if prediction.get("placeId") and name:
+                found.append(
+                    Place(prediction["placeId"], name, (layout.get("secondaryText") or {}).get("text", ""))
+                )
+        return found
+
+    async def _post(self, url: str, body: dict, fields: str, kind: str, ceiling: int) -> dict:
+        if not self._key:
+            raise GoogleError("La clé Google n’est pas configurée sur le serveur.")
+        if not self._store.count_request(kind, ceiling):
+            raise GoogleError("Plafond mensuel de calculs atteint.")
+        try:
+            response = await self._client.post(
+                url, json=body, headers={"X-Goog-Api-Key": self._key, "X-Goog-FieldMask": fields}
+            )
+        except httpx.HTTPError as error:
+            raise GoogleError("Google ne répond pas.") from error
+        if response.status_code != 200:
+            raise GoogleError(f"Google a refusé la demande ({response.status_code}).")
+        return response.json()
+
+
+def parse_route(data: dict) -> Route:
+    line = RouteLine(decode_polyline(data["polyline"]["encodedPolyline"]))
+    seconds = _seconds(data.get("duration")) or 0.0
+    # Steps only carry the time without traffic: the delay is spread over the whole route
+    steps = [
+        (float(step.get("distanceMeters") or 0), _seconds(step.get("staticDuration")) or 0.0)
+        for leg in data.get("legs") or []
+        for step in leg.get("steps") or []
+    ]
+    metres, static = sum(s[0] for s in steps), sum(s[1] for s in steps)
+    profile = [(0.0, 0.0)]
+    if metres and static:
+        done_m = done_s = 0.0
+        for step_m, step_s in steps:
+            done_m, done_s = done_m + step_m, done_s + step_s
+            profile.append((done_m / metres * line.length_m, done_s / static * seconds))
+    else:
+        profile.append((line.length_m, seconds))
+    return Route(line, seconds, profile, line.points[-1])
+
+
+def _waypoint(point: Point) -> dict:
+    return {"location": {"latLng": {"latitude": point[0], "longitude": point[1]}}}
+
+
+def _seconds(value: str | None) -> float | None:
+    try:
+        return float((value or "").removesuffix("s"))
+    except ValueError:
+        return None

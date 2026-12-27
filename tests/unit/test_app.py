@@ -1,0 +1,286 @@
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from chargeontheroad import theme, vehicle, weather
+from chargeontheroad.app import create_app
+from chargeontheroad.config import Settings
+from chargeontheroad.sources.france import Group, Site
+from chargeontheroad.sources.service_areas import parse
+from chargeontheroad.store import Store
+
+VIN = "TMBTEST0000000001"
+ORIGIN = {"lat": 46.0, "lng": 5.0}
+
+
+def encode(points):
+    """Encoded polyline, the other way round from the application."""
+    text, last = "", [0, 0]
+    for point in points:
+        for axis in (0, 1):
+            value = round(point[axis] * 1e5)
+            delta, last[axis] = value - last[axis], value
+            delta = ~(delta << 1) if delta < 0 else delta << 1
+            while delta >= 0x20:
+                text += chr((0x20 | (delta & 0x1F)) + 63)
+                delta >>= 5
+            text += chr(delta + 63)
+    return text
+
+
+class Outside:
+    """Plays Google, Škoda and the weather. The stop at longitude 5.004 is on the other carriageway."""
+
+    def __init__(self):
+        self.requests = []
+        self.google_status = 200
+
+    def __call__(self, request):
+        self.requests.append(request)
+        host, body = request.url.host, json.loads(request.content or b"{}")
+        if host == "routes.googleapis.com":
+            if self.google_status != 200:
+                return httpx.Response(self.google_status, json={"error": {"message": "secret detail"}})
+            if body["routingPreference"] == "TRAFFIC_AWARE":
+                step = {"distanceMeters": 111195, "staticDuration": "3600s"}
+                route = {
+                    "duration": "7600s",
+                    "polyline": {"encodedPolyline": encode([(46.0, 5.0), (47.0, 5.0), (48.0, 5.0)])},
+                    "legs": [{"steps": [step, step]}],
+                }
+                return httpx.Response(200, json={"routes": [route]})
+            stops = body["intermediates"]
+            wrong_side = stops and round(stops[0]["location"]["latLng"]["longitude"], 3) == 5.004
+            return httpx.Response(
+                200, json={"routes": [{"duration": f"{400 + 90 * len(stops) + 1500 * bool(wrong_side)}s"}]}
+            )
+        if host == "public.api.connect.skoda-auto.cz":
+            charging = {
+                "status": {"battery": {"stateOfChargeInPercent": 71}},
+                "carCapturedTimestamp": "2027-01-04T10:00:00Z",
+            }
+            return httpx.Response(200, json={"vehicle": {"vin": VIN, "charging": charging}})
+        if host == "api.open-meteo.com":
+            return httpx.Response(200, json={"current": {"temperature_2m": 20.0}})
+        raise AssertionError(f"unexpected request to {host}")
+
+    def count(self, host):
+        return sum(r.url.host == host for r in self.requests)
+
+
+@pytest.fixture
+def outside():
+    return Outside()
+
+
+@pytest.fixture
+def client(tmp_path, outside):
+    settings = Settings(data_dir=tmp_path, google_key="test-key", skoda_key="car-key", skoda_vin=VIN)
+    with TestClient(create_app(settings, httpx.MockTransport(outside))) as test_client:
+        price = {
+            "currency": "EUR",
+            "tax_included": "YES",
+            "elements": [{"price_components": [{"type": "ENERGY", "price": 0.49}]}],
+        }
+        Store(tmp_path / "chargers.sqlite").replace_sites(
+            "france",
+            [
+                Site("late", "Aire de Loin", "Ionity", 47.5, 5.001, [Group(350, 6, "1")]),
+                Site(
+                    "early",
+                    "Zone Près",
+                    "Electra",
+                    46.4,
+                    5.002,
+                    [Group(300, 4, None, 0.55), Group(50, 9, None, 0.2)],
+                ),
+                Site("wrong-side", "Aire d'en face", "Fastned", 46.6, 5.004, [Group(300, 4)]),
+                Site("slow", "Parking", "Lidl", 46.5, 5.0, [Group(60, 2)]),
+                Site("far", "Ailleurs", "Tesla", 46.5, 5.3, [Group(250, 8)]),
+            ],
+            {"1": price},
+        )
+        yield test_client
+
+
+def plan(client, **changes):
+    return client.post("/api/trip", json={"origin": ORIGIN, "destination": {"placeId": "abc"}, **changes})
+
+
+def test_lists_the_chargers_of_the_route_in_order(client):
+    answer = plan(client).json()
+
+    assert [s["id"] for s in answer["stops"]] == ["early", "late"]
+    assert answer["hidden"] == 1
+    early, late = answer["stops"]
+    assert (early["price"], early["powerKw"], early["points"]) == (0.55, 300, 4)
+    assert (late["price"], late["onServiceArea"], late["detourSeconds"]) == (0.49, True, 90)
+    assert early["alongM"] == pytest.approx(44478, abs=50)
+    assert early["seconds"] == pytest.approx(0.2 * 7600 + 45, abs=5)
+    assert answer["destination"] == {"lat": 48.0, "lng": 5.0}
+    assert answer["consumption"] == 23
+
+
+def test_settings_change_the_list(client):
+    assert [s["id"] for s in plan(client, maxDetourMin=30).json()["stops"]] == ["early", "wrong-side", "late"]
+    assert "slow" in [s["id"] for s in plan(client, minPowerKw=50).json()["stops"]]
+
+
+def test_detours_are_measured_once_per_trip(client, outside):
+    plan(client)
+    first = outside.count("routes.googleapis.com")
+    plan(client)
+
+    assert outside.count("routes.googleapis.com") == first + 1
+
+
+def test_stops_asking_google_at_the_monthly_ceiling(tmp_path, outside):
+    settings = Settings(data_dir=tmp_path, google_key="test-key", max_traffic_routes=1)
+    with TestClient(create_app(settings, httpx.MockTransport(outside))) as client:
+        assert plan(client).status_code == 200
+        refused = plan(client)
+
+    assert refused.status_code == 503
+    assert "Plafond" in refused.json()["error"]
+
+
+def test_google_errors_never_show_their_detail(client, outside):
+    outside.google_status = 403
+    answer = plan(client)
+
+    assert answer.status_code == 503
+    assert "secret" not in answer.text and "test-key" not in answer.text
+
+
+def test_the_car_is_asked_once_whatever_the_number_of_screens(client, outside):
+    for _ in range(5):
+        level = client.get("/api/battery").json()
+
+    assert level == {"connected": True, "percent": 71, "measuredAt": "2027-01-04T10:00:00+00:00"}
+    assert outside.count("public.api.connect.skoda-auto.cz") == 1
+
+
+def test_works_without_a_car(tmp_path, outside):
+    with TestClient(create_app(Settings(data_dir=tmp_path), httpx.MockTransport(outside))) as client:
+        assert client.get("/api/battery").json() == {"connected": False, "percent": None, "measuredAt": None}
+
+
+@pytest.mark.parametrize("payload", [{}, {"vehicle": None}, {"vehicle": {"charging": {"status": {}}}}])
+def test_an_answer_without_battery_is_not_an_error(payload):
+    assert vehicle.parse_skoda(payload) is None
+
+
+def test_the_position_sent_to_the_weather_is_rounded(client, outside):
+    plan(client, origin={"lat": 46.123456, "lng": 5.123456})
+    [request] = [r for r in outside.requests if r.url.host == "api.open-meteo.com"]
+
+    assert (request.url.params["latitude"], request.url.params["longitude"]) == ("46.1", "5.1")
+
+
+@pytest.mark.parametrize(
+    ("celsius", "percent"), [(-10, 29), (5, 29), (12.5, 26), (20, 23), (35, 23), (None, 29)]
+)
+def test_cold_weather_costs_more(celsius, percent):
+    assert weather.consumption(celsius) == percent
+
+
+def test_nothing_about_the_trip_is_written_to_disk(client, tmp_path):
+    plan(client, origin={"lat": 46.123456, "lng": 5.123456}, destination={"placeId": "very-private-place"})
+
+    for file in tmp_path.rglob("*"):
+        if file.is_file():
+            content = file.read_bytes()
+            assert b"very-private-place" not in content and b"46.123456" not in content
+
+
+def test_the_page_is_self_contained(client):
+    page = client.get("/")
+
+    assert page.status_code == 200
+    assert "{{" not in page.text and "http" not in page.text.replace("http-equiv", "")
+    assert "default-src 'none'" in page.headers["Content-Security-Policy"]
+    assert 'data-theme="light"' not in page.text
+    client.cookies.set("cc-theme", "light")
+    assert 'data-theme="light"' in client.get("/").text
+
+
+def test_every_file_kept_offline_exists(client):
+    script = client.get("/sw.js").text
+    shell = script.split("const SHELL = [")[1].split("]")[0]
+    paths = [p.strip().strip('"') for p in shell.replace("\n", "").split(",") if p.strip()]
+
+    assert "__VERSION__" not in script and len(paths) > 8
+    assert {p: client.get(p).status_code for p in paths} == dict.fromkeys(paths, 200)
+
+
+def test_theme_files_stay_in_their_folder(client, tmp_path):
+    (tmp_path / "theme").mkdir()
+    (tmp_path / "theme" / "tokens.css").write_text(":root{}")
+
+    assert client.get("/theme/tokens.css").status_code == 200
+    assert client.get("/theme/%2e%2e/chargers.sqlite").status_code == 404
+
+
+def theme_client(files, digests=None):
+    names = {n: hashlib.sha256(c).hexdigest() for n, c in files.items()} | (digests or {})
+
+    def answer(request):
+        name = request.url.path.removeprefix("/brand/")
+        return (
+            httpx.Response(200, json={"files": names})
+            if name == "manifest.json"
+            else httpx.Response(200, content=files.get(name, b"x"))
+        )
+
+    return httpx.Client(transport=httpx.MockTransport(answer))
+
+
+def test_installs_a_theme(tmp_path):
+    theme.download(
+        theme_client({"tokens.css": b"a", "mascots/hello.svg": b"b"}),
+        "https://example.org/brand",
+        tmp_path / "theme",
+    )
+
+    assert (tmp_path / "theme" / "mascots" / "hello.svg").read_bytes() == b"b"
+
+
+@pytest.mark.parametrize("bad", [{"tokens.css": "0" * 64}, {"../evil.css": "0" * 64}, {"evil.js": "0" * 64}])
+def test_a_bad_theme_leaves_the_previous_one(tmp_path, bad):
+    (tmp_path / "theme").mkdir()
+    (tmp_path / "theme" / "tokens.css").write_text("before")
+    with pytest.raises(ValueError, match="theme"):
+        theme.download(
+            theme_client({"tokens.css": b"new"}, bad), "https://example.org/brand", tmp_path / "theme"
+        )
+
+    assert (tmp_path / "theme" / "tokens.css").read_text() == "before"
+
+
+def test_service_areas(tmp_path):
+    store = Store(tmp_path / "db.sqlite")
+    bounds = {"minlat": 46.0, "minlon": 5.0, "maxlat": 46.01, "maxlon": 5.01}
+    store.replace_service_areas(
+        parse({"elements": [{"type": "way", "bounds": bounds}, {"type": "node", "lat": 47.0, "lon": 5.0}]})
+    )
+
+    assert store.on_service_area(46.005, 5.005) and store.on_service_area(47.001, 5.001)
+    assert not store.on_service_area(46.5, 5.0)
+
+
+def test_a_failed_update_keeps_the_previous_data(tmp_path):
+    store = Store(tmp_path / "db.sqlite")
+    store.replace_sites("france", [Site("a", "A", "N", 46.0, 5.0, [Group(300, 1)])], {})
+
+    def broken():
+        yield Site("b", "B", "N", 46.0, 5.0, [])
+        raise OSError("cut")
+
+    with pytest.raises(OSError, match="cut"):
+        store.replace_sites("france", broken(), {})
+    assert [site.id for _, site in store.sites_in(45, 4, 47, 6)] == ["a"]
+    assert datetime.now(UTC) - store.updated_at("france") < timedelta(minutes=1)
