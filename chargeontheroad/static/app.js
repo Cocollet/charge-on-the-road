@@ -230,7 +230,7 @@ function showBatteryInput() {
   if (following) $("battery-input").value = Math.round(real.percent);
   $("battery-output").value = percent($("battery-input").value);
   $("battery-source").textContent = following ? `${car.name || "Voiture"}, ${car.last.time ? age(Date.now() - car.last.time) : "heure inconnue"}` : "Saisi à la main";
-  mark($("battery-now"), $("battery-input"), following ? null : real?.percent ?? null);
+  mark($("battery-now"), $("battery-input"), real?.percent ?? null, following);
 }
 $("battery-edit").addEventListener("click", () => {
   following = Boolean(state.car.last) && state.settings.followCar;
@@ -249,11 +249,12 @@ batteryDialog.addEventListener("close", () => {
   draw();
 });
 
-/** The real level, as a mark on a slider. */
-function mark(button, slider, level) {
+/** The real level, as a mark on a slider. `reached`: the slider is on it, only the origin is left to tell. */
+function mark(button, slider, level, reached) {
   button.hidden = level === null;
   if (level === null) return;
   button.style.setProperty("--at", (Math.max(level, Number(slider.min)) - slider.min) / (slider.max - slider.min));
+  button.classList.toggle("reached", reached);
   button.lastElementChild.textContent = percent(level);
   button.setAttribute("aria-label", `Batterie réelle, ${percent(level)}`);
 }
@@ -543,7 +544,7 @@ function draw() {
   $("min-power").value = settings.minPowerKw;
   $("max-detour").value = settings.maxDetourMin;
   $("battery-value").textContent = level ? `${level.estimated ? "~" : ""}${percent(level.percent)}` : "? %";
-  $("battery-icon").setAttribute("href", level?.source === "car" ? "#icon-sync" : "#icon-hand");
+  $("battery-icon").setAttribute("href", level?.source === "car" ? "#icon-car" : "#icon-hand");
   $("battery-note").textContent = level ? age(level.ageMs).replace("il y a ", "") : "à saisir";
   $("battery-edit").setAttribute("aria-label", `Batterie ${$("battery-value").textContent}, ${level?.source === "car" ? "donnée par la voiture" : "saisie"}, modifier`);
   $("trip-title").textContent = state.destination?.name ?? "Où vas-tu ?";
@@ -837,7 +838,7 @@ function planText(plan, why) {
   if (!plan.stops.length) return "sans recharge";
   // A stop without a known price must not make the route look cheap
   const cost = plan.unknownPrices === plan.stops.length ? "prix inconnu" : `${plan.unknownPrices ? "" : "~"}${Math.round(plan.cost)} €${plan.unknownPrices ? " + ?" : ""}`;
-  return `${plural(plan.stops.length, "arrêt", "arrêts")} · ${cost}`;
+  return `${plural(plan.stops.length, "arrêt", "arrêts")}, ${duration(plan.seconds)} · ${cost}`; // time lost at the stops, detours included
 }
 
 const HALF_HOUR = 30 * 60000;
@@ -868,9 +869,8 @@ function drawOptions(found) {
   if (options.startWith === null && document.activeElement !== slider) slider.step = 1;
   slider.value = level ?? 80;
   $("start-with-value").value = level === undefined ? "?" : percent(level);
-  mark($("start-now"), slider, real);
-  $("start-now").classList.toggle("reached", options.startWith === null && real !== null && Math.abs(level - real) < 1);
-  $("start-now-icon").setAttribute("href", state.car.last ? "#icon-sync" : "#icon-hand");
+  mark($("start-now"), slider, real, options.startWith === null && real !== null && Math.abs(level - real) < 1);
+  $("start-now-icon").setAttribute("href", state.car.last ? "#icon-car" : "#icon-hand");
   $("arrive-with").value = atArrival();
   $("arrive-with-value").value = percent(atArrival());
   // Only for the trip already worked out: another one may be chosen in this dialog
