@@ -834,10 +834,17 @@ function drawOptions(found) {
     const d = new Date(options.departure);
     $("departure").value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
-  const level = battery()?.percent;
-  $("start-with").value = options.startWith ?? level ?? 80;
-  $("start-with-value").value = options.startWith !== null ? percent(options.startWith) : level === undefined ? "?" : `${percent(level)}, batterie actuelle`;
-  $("start-reset").hidden = options.startWith === null;
+  const level = options.startWith ?? battery()?.percent, real = realLevel(), slider = $("start-with");
+  if (options.startWith === null && document.activeElement !== slider) slider.step = 1;
+  slider.value = level ?? 80;
+  $("start-with-value").value = level === undefined ? "?" : percent(level);
+  $("start-now").hidden = real === null;
+  if (real !== null) {
+    $("start-now").style.setProperty("--at", (Math.max(real, Number(slider.min)) - slider.min) / (slider.max - slider.min));
+    $("start-now").lastElementChild.textContent = percent(real);
+    $("start-now").setAttribute("aria-label", `Partir avec la batterie actuelle, ${percent(real)}`);
+    $("start-now-icon").setAttribute("href", state.car.last ? "#icon-sync" : "#icon-hand");
+  }
   $("arrive-with").value = atArrival();
   $("arrive-with-value").value = percent(atArrival());
   // Only for the trip already worked out: another one may be chosen in this dialog
@@ -1080,7 +1087,20 @@ for (const [id, name] of [["at-stop", "atStop"], ["at-end", "atEnd"], ["charge-t
 for (const [id, name] of [["start-with", "startWith"], ["arrive-with", "arriveWith"]]) {
   $(id).addEventListener("input", (event) => { state.options[name] = Number(event.target.value); draw(); });
 }
-$("start-reset").addEventListener("click", () => { state.options.startWith = null; draw(); });
+/** Back to the real level: the car's when it is known, whatever was typed before. */
+function startNow() {
+  state.options.startWith = null;
+  if (state.car.last) { set("followCar", true); followCar(); }
+  draw();
+}
+const realLevel = () => (carLevel() ?? battery())?.percent ?? null;
+$("start-now").addEventListener("click", startNow);
+$("start-with").addEventListener("change", () => {
+  const real = realLevel(), { startWith } = state.options;
+  if (real !== null && startWith !== null && Math.abs(startWith - real) <= 2.5) startNow(); // left on the mark
+});
+// The exact level of the car while untouched, then steps of 5 %
+for (const type of ["pointerdown", "keydown"]) $("start-with").addEventListener(type, () => { $("start-with").step = 5; });
 pressed("departure-mode", "when", (value) => {
   // An hour from now, on the hour: something to start from
   state.options.departure = value === "now" ? null : (state.options.departure ?? new Date(Date.now() + 3600000).setMinutes(0, 0, 0) + 3600000);

@@ -117,8 +117,11 @@
         <div class="segmented" id="departure-mode" role="group" aria-labelledby="departure-label"><button type="button" data-when="now">Maintenant</button><button type="button" data-when="later">Plus tard</button></div>
       </div>
       <input type="datetime-local" id="departure" aria-labelledby="departure-label" hidden>
-      <div class="option"><label for="start-with">Départ avec</label><span><button type="button" class="link" id="start-reset" hidden>Batterie actuelle</button><output id="start-with-value" for="start-with"></output></span></div>
-      <input type="range" id="start-with" min="5" max="100" step="5">
+      <div class="option"><label for="start-with">Départ avec</label><output id="start-with-value" for="start-with"></output></div>
+      <div class="marked">
+        <input type="range" id="start-with" min="5" max="100" step="5">
+        <button type="button" class="marker" id="start-now" hidden><svg aria-hidden="true"><use id="start-now-icon" href="#icon-sync"/></svg><span></span></button>
+      </div>
       <div class="option"><label for="arrive-with">Arriver avec au moins</label><output id="arrive-with-value" for="arrive-with"></output></div>
       <input type="range" id="arrive-with" min="5" max="100" step="5">
       <p class="muted" id="plan-check" hidden></p>
