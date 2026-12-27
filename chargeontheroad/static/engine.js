@@ -17,6 +17,14 @@ const LOSSES = 1.08;
 // it and, above 80 %, from a real charge, which held its power better than they say
 export const CAR = { usableKwh: 79, curve: [[0, 130], [10, 175], [30, 175], [50, 140], [60, 115], [70, 95], [80, 78], [85, 71], [90, 63], [95, 49], [100, 27]] };
 
+/** The same car with a cold battery: it takes about 100 kW at most near freezing (one real charge), and its
+    full power from 20 °C. In between, a straight line. */
+export function inWeather(celsius, car = CAR) {
+  if (celsius === null || celsius === undefined || celsius >= 20) return car;
+  const most = 100 + (Math.max(celsius, 5) - 5) / 15 * 75;
+  return { ...car, curve: car.curve.map(([level, kw]) => [level, Math.min(kw, most)]) };
+}
+
 export function distance(a, b) {
   const lat1 = a[0] * RAD, lat2 = b[0] * RAD;
   const h = Math.sin((lat2 - lat1) / 2) ** 2

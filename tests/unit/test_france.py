@@ -159,6 +159,7 @@ def test_place_names(station, network, name):
             "Rue X 90100 Exempleville",
             "Garage du Test, Exempleville",
         ),
+        ("Eni Station, Rue X 88, 1920 Exempleville, Svizzera", "Plenitude", "", "Eni Station, Rue X 88"),
         ("Aire du Test", "Ionity", "A1", "Aire du Test"),
     ],
 )

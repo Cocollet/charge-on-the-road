@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  Odometer, addReading, afterPlan, batteryNow, byPrice, chargeSeconds, consumption, feesCost, makeLine, markCheapest, markExtraCharges, planCharges, preferCar, priceAt,
+  Odometer, addReading, afterPlan, batteryNow, byPrice, chargeSeconds, consumption, feesCost, inWeather, makeLine, markCheapest, markExtraCharges, planCharges, preferCar, priceAt,
   project, sameRoute, secondsAt, sharedPlace, sortOut, upcoming, whyNoPlan,
 } from "../../chargeontheroad/static/engine.js";
 
@@ -192,6 +192,14 @@ test("a full charge takes much longer than one to 80 %", () => {
   assert.ok(Math.abs(chargeSeconds(40, 100, 100) / 60 - 38.4) < 3); // measured, at a charger giving about 100 kW
   assert.ok(chargeSeconds(80, 100, 350) > chargeSeconds(20, 50, 350));
   assert.ok(chargeSeconds(10, 80, 50) > 3600);
+});
+
+test("a cold battery charges more slowly, except at the end", () => {
+  const minutes = (celsius, from, to) => chargeSeconds(from, to, 350, inWeather(celsius)) / 60;
+  assert.ok(Math.abs(minutes(0, 40, 80) - 21) < 1.5); // measured
+  assert.ok(minutes(0, 10, 80) > minutes(12, 10, 80) && minutes(12, 10, 80) > minutes(25, 10, 80));
+  assert.equal(minutes(0, 80, 100), minutes(25, 80, 100));
+  assert.equal(inWeather(null), inWeather(30));
 });
 
 test("sorts out what is out of reach and what is too far from the route", () => {

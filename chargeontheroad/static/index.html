@@ -36,7 +36,7 @@
 
 <noscript><p class="notice">Cette page a besoin de JavaScript.</p></noscript>
 
-<div class="app" id="app" data-view="map">
+<div class="app" id="app" data-view="map" data-mode="none">
   <h1 class="visually-hidden">ChargeOnTheRoad</h1>
   <div class="map" id="map"></div>
   <p class="map-missing" id="map-missing" hidden></p>
@@ -62,6 +62,7 @@
         <option value="2">2 min max</option><option value="5">5 min max</option>
         <option value="8">8 min max</option><option value="12">12 min max</option>
       </select>
+      <button type="button" class="icon-button" id="find-trip" aria-label="Chercher une borne sur les trajets"><svg aria-hidden="true"><use href="#icon-search"/></svg></button>
     </div>
     <p class="notice" id="notice" role="status" hidden></p>
   </header>
@@ -88,11 +89,14 @@
       <button type="button" class="icon-button plain" id="stop-close" aria-label="Fermer"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
       <div class="stops" id="stop-card"></div>
     </section>
-    <section id="trip-sheet" aria-label="Trajet">
+    <section id="trip-sheet" aria-label="Choix du trajet">
       <div class="routes" id="routes" role="group" aria-label="Trajets possibles"></div>
+      <ol class="plan-stops" id="plan-stops" aria-label="Arrêts du trajet choisi"></ol>
       <a class="button primary" id="leave" target="_blank" rel="noopener"></a>
-      <a class="link" id="whole-trip" target="_blank" rel="noopener">Tout le trajet dans Google Maps</a>
-      <button type="button" class="link" id="finish" hidden>Terminer</button>
+    </section>
+    <section id="road-sheet" aria-label="En route" hidden>
+      <a class="button primary" id="reload" target="_blank" rel="noopener" hidden>Mettre à jour la navigation</a>
+      <div class="road"><span><strong id="road-left"></strong><small id="road-end"></small></span><button type="button" class="link" id="finish">Terminer</button></div>
     </section>
   </footer>
 </div>

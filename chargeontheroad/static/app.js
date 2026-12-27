@@ -1,5 +1,5 @@
 import {
-  Odometer, addReading, afterPlan, batteryNow, byPrice, consumption, distance, makeLine, markCheapest, markExtraCharges,
+  Odometer, addReading, afterPlan, batteryNow, byPrice, consumption, distance, inWeather, makeLine, markCheapest, markExtraCharges,
   planCharges, preferCar, project, sameRoute, secondsAt, sharedPlace, sortOut, upcoming, whyNoPlan,
 } from "./engine.js";
 import { TripMap, loadGoogle } from "./map.js";
@@ -17,7 +17,7 @@ const AT_STOP_M = 500;
 const KEEP_MS = 30 * 24 * 3600 * 1000;
 const RESUME_MS = 12 * 3600 * 1000;
 const DEFAULTS = {
-  minPowerKw: 150, maxDetourMin: 5, atStop: 15, atEnd: 15, chargeTo: 100, view: "map", sort: "time", followCar: true,
+  minPowerKw: 150, maxDetourMin: 5, atStop: 15, atEnd: 15, chargeTo: 100, roadView: "list", sort: "time", followCar: true,
 };
 const NO_OPTIONS = { departure: null, startWith: null, arriveWith: null };
 
@@ -34,7 +34,8 @@ const state = {
   done: [], // stops where the car was charged
   trip: null, // {id, calculatedAt, destination, consumption, routes: [{name, cities, lengthM, seconds, line, profile, stops, drawn}]}
   route: 0,
-  allRoutes: false, // in the list on a phone, only the route chosen is shown
+  loaded: [], // ids of the stops given to the navigation app
+  finding: false, // looking for a charger by name
   stop: null, // id of the charger opened
   find: "",
   status: new Map(), // free points, by charger
@@ -68,11 +69,11 @@ function save(name, value) {
 
 /** What Google computed (times, detours, names) is not kept: only coordinates, for 30 days, and open data. */
 function saveTrip() {
-  const { trip, destination, origin, driving, options, mine, done } = state;
+  const { trip, destination, origin, driving, options, mine, done, loaded } = state;
   if (!trip) return;
   save("trip", {
-    savedAt: Date.now(), destination, origin, driving, options, mine, done, route: state.route,
-    consumption: trip.consumption, end: trip.destination,
+    savedAt: Date.now(), destination, origin, driving, options, mine, done, loaded, route: state.route,
+    consumption: trip.consumption, celsius: trip.celsius, end: trip.destination,
     routes: trip.routes.map(({ line, lengthM, cities, stops }) => ({
       line, lengthM, cities, stops: stops.map(({ detourSeconds, measured, ...open }) => open),
     })),
@@ -86,9 +87,9 @@ function restoreTrip() {
   state.destination = kept.destination;
   state.origin = kept.origin;
   state.driving = Boolean(kept.driving);
-  Object.assign(state, { options: kept.options, mine: kept.mine, done: kept.done });
+  Object.assign(state, { options: kept.options, mine: kept.mine, done: kept.done, loaded: kept.loaded ?? [] });
   setTrip({
-    id: null, calculatedAt: null, destination: kept.end, consumption: kept.consumption,
+    id: null, calculatedAt: null, destination: kept.end, consumption: kept.consumption, celsius: kept.celsius,
     routes: kept.routes.map((r) => ({
       ...r, name: "", seconds: null, profile: null,
       stops: r.stops.map((stop) => ({ ...stop, detourSeconds: stop.estimateSeconds, measured: false })),
@@ -383,7 +384,9 @@ async function refreshIfNeeded() {
 }
 
 function leave() {
-  if (state.driving) return;
+  const { plan } = view();
+  // The stops given to the navigation stay, until the person or the battery says otherwise
+  state.mine.add = state.loaded = plan?.stops.map((stop) => stop.id) ?? [];
   // On the road, only the real position, time and battery count
   if (state.origin || state.options.departure) state.nextRefresh = 0;
   state.origin = null;
@@ -400,7 +403,7 @@ function leave() {
 
 function finish() {
   state.driving = false;
-  state.done = [];
+  Object.assign(state, { done: [], loaded: [], stop: null, mine: { add: [], skip: [] } });
   if (watch !== null) { navigator.geolocation.clearWatch(watch); watch = null; }
   lock?.release?.().catch(() => {});
   saveTrip();
@@ -413,17 +416,20 @@ function stopHere(found) {
   return state.driving && row && position && distance([position.lat, position.lng], [row.lat, row.lng]) < AT_STOP_M ? row : null;
 }
 
-function charged() {
-  const row = stopHere(view());
-  if (!row) return;
-  state.done.push(row.id);
-  state.mine.add = state.mine.add.filter((id) => id !== row.id);
-  const level = battery();
-  // The car says it better, unless it was last read before the charge
-  if (!(level?.source === "car" && level.ageMs < 10 * 60000 && level.percent > state.settings.chargeTo - 20)) record(state.settings.chargeTo, Date.now(), "charge");
-  state.stop = null;
+let halt = null; // {id, since}: the stop where the car is
+/** Once the car leaves a stop after a while, it has been charged there. */
+function watchStops(found) {
+  const row = stopHere(found);
+  if (row) { if (halt?.id !== row.id) halt = { id: row.id, since: Date.now() }; return; }
+  if (!halt) return;
+  const { id, since } = halt, last = state.readings[state.readings.length - 1];
+  halt = null;
+  if (!state.driving || Date.now() - since < 10 * 60000) return;
+  state.done.push(id);
+  state.mine.add = state.mine.add.filter((other) => other !== id);
+  // The car says it better, when it was read during the charge
+  if (!last || last.time < since + 5 * 60000) record(state.settings.chargeTo, Date.now(), "charge");
   saveTrip();
-  draw();
 }
 
 // ---------------------------------------------------------------- what is worth showing
@@ -457,7 +463,7 @@ function view(index = state.route, mine = state.mine) {
   // The person's own choices win over the longest detour
   const usable = (row) => mine.add.includes(row.id)
     || (row.detourSeconds <= maxDetourMin * 60 + 30 && !row.down && !mine.skip.includes(row.id));
-  const compute = (rows) => planCharges(rows.filter(usable), left, level, per100, { ...levels, required: mine.add });
+  const compute = (rows) => planCharges(rows.filter(usable), left, level, per100, { ...levels, required: mine.add }, inWeather(state.trip.celsius));
   let plan = compute(all), rows = afterPlan(all, plan, per100, start);
   if (plan?.stops.length > 1) { // the hours spent charging change the prices further on
     plan = compute(rows);
@@ -535,12 +541,20 @@ function sync(parent, wanted) {
   while (parent.children.length > wanted.length) parent.lastElementChild.remove();
 }
 
+/** What a phone shows: "map" or "list". */
+const screen = () => (state.finding ? "list" : state.driving ? state.settings.roadView : "map");
+
 function draw() {
   state.drawnAt = Date.now();
   const { settings, trip } = state;
   const level = battery();
-  $("app").dataset.view = settings.view;
-  for (const button of $("views").children) button.setAttribute("aria-pressed", String(button.dataset.view === settings.view));
+  // Two screens: choosing the trip, on the map; then choosing a charger, on the road
+  const mode = !trip ? "none" : state.driving ? "road" : "plan", shown = screen();
+  Object.assign($("app").dataset, { mode, view: shown });
+  $("app").classList.toggle("finding", state.finding);
+  $("views").hidden = mode !== "road";
+  $("find-trip").hidden = mode !== "plan";
+  for (const button of $("views").children) button.setAttribute("aria-pressed", String(button.dataset.view === shown));
   $("min-power").value = settings.minPowerKw;
   $("max-detour").value = settings.maxDetourMin;
   $("battery-value").textContent = level ? `${level.estimated ? "~" : ""}${percent(level.percent)}` : "? %";
@@ -555,11 +569,16 @@ function draw() {
   else if (state.problem === "session") $("notice").textContent = explain({ kind: "session" });
   else if (state.problem) $("notice").textContent = state.problem;
 
-  const found = trip ? view() : null;
+  let found = trip ? view() : null;
+  if (found) { const { done } = state, before = done.length; watchStops(found); if (done.length !== before) found = view(); }
   const next = state.driving && found ? found.rows.find((row) => row.id === found.plan?.stops[0]?.id) : null;
   if (next?.status && state.problem === null && next.seconds < 45 * 60 && availability(next, next.status).bad) {
     $("notice").hidden = false;
     $("notice").textContent = `${title(next)} : plus aucun point libre en ce moment.`;
+  } else if (next && state.problem === null && trip.celsius < 15 && next.seconds < 30 * 60 && next.seconds > 5 * 60) {
+    // No command for it in the API of the car
+    $("notice").hidden = false;
+    $("notice").textContent = `Recharge dans ${duration(next.seconds)} : lance le préchauffage de la batterie sur l’écran de la voiture.`;
   }
   drawList(found);
   drawSheet(found);
@@ -580,10 +599,10 @@ function tripNote() {
 
 function drawList(found) {
   $("list-head").hidden = $("sources").hidden = !found;
-  const results = found && state.find.trim().length > 1 ? findAlong(state.find) : null;
+  const results = found && state.finding && (state.find.trim().length > 1 || !state.driving) ? findAlong(state.find) : null;
   const alone = found && !results && !found.reachable.length;
   $("empty").hidden = Boolean(found) && !alone && !(results && !results.length);
-  $("empty").textContent = results ? "Aucune borne de ce nom sur le trajet." : emptyText(found);
+  $("empty").textContent = results ? (state.find.trim().length > 1 ? "Aucune borne de ce nom sur le trajet." : "") : emptyText(found);
   $("detour-note").hidden = !found || !state.trip.limited || Boolean(results);
   $("detour-note").textContent = `${state.trip?.limited ?? ""} Les détours avec ~ sont estimés.`;
   if (!found) {
@@ -593,7 +612,7 @@ function drawList(found) {
   }
   for (const button of $("sorts").children) button.setAttribute("aria-pressed", String(button.dataset.sort === state.settings.sort));
   if (results) {
-    $("list-count").textContent = plural(results.length, "borne trouvée", "bornes trouvées");
+    $("list-count").textContent = results.length ? plural(results.length, "borne trouvée", "bornes trouvées") : "";
     sync($("stops"), results.map(resultLine));
     $("later").hidden = $("hidden-stops").hidden = true;
     return;
@@ -625,6 +644,7 @@ const simple = (text) => text.toLowerCase().normalize("NFD").replace(/[^a-z0-9 ]
 /** Chargers of every route by name, town or network, each once. */
 function findAlong(text) {
   const words = simple(text).split(" ").filter(Boolean), results = new Map();
+  if (text.trim().length < 2) return [];
   const order = [state.route, ...state.trip.routes.keys()].filter((index, i, all) => all.indexOf(index) === i);
   for (const index of order) {
     for (const stop of state.trip.routes[index].stops) {
@@ -643,9 +663,7 @@ function resultLine({ stop, routes }) {
   button.append(make("strong", stop.network, "name"), make("span", stop.name, "place"), make("span", `à ${kilometres(stop.alongM)} du départ · ${stop.powerKw} kW${names}`, "info"));
   const index = routes[0], { id } = stop;
   button.addEventListener("click", () => {
-    state.find = $("find").value = "";
-    $("find").hidden = true;
-    $("find-open").setAttribute("aria-expanded", "false");
+    look(false);
     state.stop = null;
     choose(index);
     pick(id);
@@ -695,6 +713,37 @@ function arrival(row, planned) {
   return row.arrival > 1 ? { text: about + percent(row.arrival), kind: "low" } : { text: "–", kind: "after" };
 }
 
+/** What to do with a charger. On the road, the navigation gets the new trip in the same touch. */
+function action(row, text, mine, plan, found) {
+  if (!text) { // not a stop that the plan can use: still a place to go to
+    return Object.assign(make("a", "Y aller", "button secondary"), { href: navigation(row.lat, row.lng, title(row)), target: "_blank", rel: "noopener" });
+  }
+  if (!state.driving) {
+    const button = make("button", text, "button secondary");
+    button.type = "button";
+    button.addEventListener("click", () => { state.stop = null; change(mine); });
+    return button;
+  }
+  plan ??= view(state.route, mine).plan;
+  const link = Object.assign(make("a", text, "button secondary"), { href: wholeTrip(plan, found), target: "_blank", rel: "noopener" });
+  const ids = plan?.stops.map((stop) => stop.id) ?? [];
+  link.addEventListener("click", () => setTimeout(() => { // once the navigation is open
+    state.loaded = ids;
+    state.stop = null;
+    change({ add: ids, skip: mine.skip });
+  }, 300));
+  return link;
+}
+
+/** The trip and its stops for Google Maps, from where the car is: the only app that takes several stops. */
+function wholeTrip(plan, found) {
+  const { lat, lng } = state.trip.destination;
+  const query = new URLSearchParams({ api: "1", destination: `${lat},${lng}`, travelmode: "driving", dir_action: "navigate" });
+  const stops = (plan?.stops ?? []).slice(0, 9).map(({ id }) => found.rows.find((row) => row.id === id));
+  if (stops.length) query.set("waypoints", stops.map((stop) => `${stop.lat},${stop.lng}`).join("|"));
+  return `https://www.google.com/maps/dir/?${query}`;
+}
+
 function detail(row, found) {
   const box = make("div", null, "detail"), planned = found.order.get(row.id), { id } = row;
   const say = (text, className) => { if (text) box.append(make("p", text, className)); };
@@ -705,27 +754,25 @@ function detail(row, found) {
   else say(`${money(row.local, row.currency)} le kWh à cette heure-là${row.currency === "EUR" ? "" : `, environ ${money(row.price)}`}.`);
   if (row.local !== null) for (const text of feeTexts(row)) say(`${text[0].toUpperCase()}${text.slice(1)}.`);
 
-  const add = make("button", null, "button secondary");
-  add.type = "button";
+  let text = "", mine = null, plan = null;
   if (planned) {
     const cost = planned.cost === null ? "" : `, environ ${Math.round(planned.cost)} €`;
     say(`Arrêt ${planned.number} : de ${percent(planned.number === 1 ? row.arrival : planned.from)} à ${percent(planned.to)}, ${duration(planned.seconds)}${cost}.`, "plan-note");
-    add.textContent = "Retirer cet arrêt";
-    const { mine } = state;
-    add.addEventListener("click", () => change({ add: mine.add.filter((other) => other !== id), skip: [...mine.skip, id] }));
+    text = "Retirer cet arrêt";
+    mine = { add: state.mine.add.filter((other) => other !== id), skip: [...state.mine.skip, id] };
   } else {
     const offer = proposal(id, found);
+    ({ mine, plan } = offer);
     if (offer.kind === "none") say("S’arrêter ici ne permet pas d’atteindre la suite avec les bornes connues.", "plan-note");
     if (offer.kind === "replace") {
       say(`Par rapport au plan : ${difference(offer.plan, found.plan)}.`, "plan-note");
-      add.textContent = offer.number ? `Remplacer l’arrêt ${offer.number} par celui-ci` : "Choisir cet arrêt";
+      text = offer.number ? `Remplacer l’arrêt ${offer.number} par celui-ci` : "Choisir cet arrêt";
     }
     if (offer.kind === "add") {
       const more = found.plan ? offer.plan.stops.length - found.plan.stops.length : 0;
       if (more > 0) say(`${plural(more, "recharge", "recharges")} de plus que le plan : ${difference(offer.plan, found.plan)}.`, "plan-note");
-      add.textContent = "Ajouter cet arrêt";
+      text = "Ajouter cet arrêt";
     }
-    if (offer.mine) add.addEventListener("click", () => change(offer.mine));
   }
 
   const around = state.amenities.get(row.id);
@@ -739,11 +786,7 @@ function detail(row, found) {
     if (!list.children.length) list.append(make("li", "Rien de connu à moins de 300 m."));
     box.append(list);
   }
-  if (add.textContent) box.append(add);
-  else { // not a stop that the plan can use: still a place to go to
-    const go = make("a", "Y aller", "button secondary");
-    box.append(Object.assign(go, { href: navigation(row.lat, row.lng, title(row)), target: "_blank", rel: "noopener" }));
-  }
+  box.append(action(row, text, mine, plan, found));
   return box;
 }
 
@@ -756,7 +799,7 @@ function pick(id) {
   draw();
   if (opening) {
     const item = list.querySelector(`[data-stop="${CSS.escape(id)}"]`), group = item?.closest("details");
-    if (group) group.open = true;
+    if (group && list.offsetHeight) group.open = true;
     if (item && list.offsetHeight) list.scrollTop += item.getBoundingClientRect().top - list.getBoundingClientRect().top - $("list-head").offsetHeight;
     measure([id]);
   } else list.scrollTop = scrolledFrom;
@@ -771,12 +814,14 @@ function navigation(lat, lng, name) {
 const routeName = (r) => (r.cities ? `Par ${r.cities}` : r.name ? `Par ${r.name.replaceAll("/", " / ")}` : "Trajet direct");
 
 function drawSheet(found) {
-  $("sheet").hidden = !found;
+  $("sheet").hidden = !found || state.finding;
   if (!found) return;
-  const { trip, settings } = state;
-  const row = !wide.matches && settings.view === "map" ? found.rows.find((r) => r.id === state.stop) : null;
+  const { trip } = state;
+  const inList = state.driving && (wide.matches || screen() === "list");
+  const row = inList ? null : found.rows.find((r) => r.id === state.stop);
   $("stop-sheet").hidden = !row;
-  $("trip-sheet").hidden = Boolean(row);
+  $("trip-sheet").hidden = Boolean(row) || state.driving;
+  $("road-sheet").hidden = Boolean(row) || !state.driving;
   const seen = trip.routes.map((r, index) => (index === state.route ? found : view(index)));
   trip.routes.forEach((r, index) => { r.total = seen[index].seconds === null ? kilometres(seen[index].left) : duration(seen[index].seconds); });
   if (row) {
@@ -786,47 +831,49 @@ function drawSheet(found) {
     return;
   }
 
-  const open = [...trip.routes.keys()].filter((index) => progress(index) !== null);
-  const few = !wide.matches && settings.view === "list" && open.length > 1;
-  const shown = few && !state.allRoutes ? [state.route] : open;
-  sync($("routes"), shown.map((index) => routeLine(trip.routes[index], index, seen[index], few && !state.allRoutes ? open.length - 1 : 0)));
-  // At a stop, the button is for what comes after the charge
-  const next = found.plan?.stops[stopHere(found) ? 1 : 0], first = found.rows.find((r) => r.id === next?.id), end = trip.destination;
-  $("leave").textContent = `${state.driving ? "Continuer" : "Partir"} vers ${first ? title({ ...first, name: first.name.split(",")[0] }) : state.destination.name}`;
-  const short = !found.plan && startLevel() !== null; // the reason is written just above
-  if (short) $("leave").textContent = state.driving ? "Continuer quand même" : "Partir quand même";
-  $("leave").className = `button ${short ? "secondary" : "primary"}`;
-  $("leave").href = first ? navigation(first.lat, first.lng, title(first)) : navigation(end.lat, end.lng, state.destination.name);
-  const query = new URLSearchParams({ api: "1", destination: `${end.lat},${end.lng}`, travelmode: "driving" });
-  if (found.plan?.stops.length) {
-    query.set("waypoints", found.plan.stops.slice(0, 9).map(({ id }) => found.rows.find((r) => r.id === id)).map((r) => `${r.lat},${r.lng}`).join("|"));
+  const { plan, why } = found;
+  if (state.driving) {
+    // Compared with what the navigation knows, for the stops still ahead
+    const ahead = new Set(found.rows.map((r) => r.id)), planned = plan?.stops.map((stop) => stop.id) ?? [];
+    $("reload").hidden = !plan || planned.join() === state.loaded.filter((id) => ahead.has(id)).join();
+    $("reload").href = wholeTrip(plan, found);
+    $("road-left").textContent = [route().total, found.seconds !== null && kilometres(found.left)].filter(Boolean).join(" · ");
+    $("road-end").textContent = [planText(plan, why), endText(plan)].filter(Boolean).join(" · ");
+    return;
   }
-  if (state.origin && !state.driving) { query.set("origin", state.origin.name); query.set("origin_place_id", state.origin.id); }
-  $("whole-trip").href = `https://www.google.com/maps/dir/?${query}`;
-  $("whole-trip").hidden = state.driving || !found.plan?.stops.length;
-  $("finish").hidden = !state.driving;
+  sync($("routes"), trip.routes.map((r, index) => routeLine(r, index, seen[index])));
+  sync($("plan-stops"), (plan?.stops ?? []).map((stop) => planLine(found.rows.find((r) => r.id === stop.id), found)));
+  // Without a plan, the reason is written just above
+  const short = !plan && startLevel() !== null;
+  $("leave").textContent = short ? "Partir quand même" : "Partir";
+  $("leave").className = `button ${short ? "secondary" : "primary"}`;
+  $("leave").href = wholeTrip(plan, found);
 }
 
-/** `others`: routes folded under this one; touching it shows them. */
-function routeLine(r, index, { plan, why, left, seconds }, others) {
+/** One stop of the trip chosen, in a line. */
+function planLine(row, { order }) {
+  const item = make("li"), button = make("button"), planned = order.get(row.id), { id } = row;
+  button.type = "button";
+  button.append(
+    make("span", planned.number, "planned"), make("span", title({ ...row, name: row.name.split(",")[0] }), "name"),
+    make("span", arrival(row, planned).text), make("span", row.local === null ? "?" : money(row.local, row.currency)),
+  );
+  button.addEventListener("click", () => pick(id));
+  item.append(button);
+  return item;
+}
+
+const endText = (plan) => (plan ? `${percent(plan.arrival)} ${plan.short ? "au plus " : ""}à l’arrivée` : "");
+
+function routeLine(r, index, { plan, why, left, seconds }) {
   const button = make("button");
   button.type = "button";
   button.setAttribute("aria-pressed", String(index === state.route));
-  const end = plan ? `${percent(plan.arrival)} ${plan.short ? "au plus " : ""}à l’arrivée` : "";
   button.append(
     make("strong", routeName(r), "name"), make("strong", seconds === null ? "" : duration(seconds), "time"),
-    make("small", [kilometres(left), planText(plan, why)].join(" · "), "plan"), make("small", end, "end"),
+    make("small", [kilometres(left), planText(plan, why)].join(" · "), "plan"), make("small", endText(plan), "end"),
   );
-  if (others) {
-    button.classList.add("folded");
-    button.setAttribute("aria-label", `${routeName(r)}, voir ${plural(others, "autre trajet", "autres trajets")}`);
-    button.append(icon("chevron"));
-  }
-  button.addEventListener("click", () => {
-    if (!others) { choose(index); return; }
-    state.allRoutes = true;
-    draw();
-  });
+  button.addEventListener("click", () => choose(index));
   return button;
 }
 
@@ -887,7 +934,6 @@ function choose(index) {
     readStatus();
     measure();
   }
-  state.allRoutes = false;
   draw();
 }
 
@@ -936,7 +982,7 @@ window.addEventListener("map-refused", () => mapMissing("Google refuse la clé d
 window.addEventListener("online", () => { if (!map) startMap(); refreshIfNeeded(); });
 
 function drawMap(found) {
-  if (!map || !found || !(wide.matches || state.settings.view === "map")) return;
+  if (!map || !found || !(wide.matches || screen() === "map")) return;
   const { trip } = state;
   map.drawRoutes(trip.routes.map((r) => ({
     points: r.line, name: routeName(r), label: r.total,
@@ -1023,8 +1069,8 @@ searchDialog.addEventListener("close", () => {
   if (!state.destination || ends() === shownEnds) { saveTrip(); draw(); return; }
   state.driving = false;
   state.trip = null;
-  Object.assign(state, { mine: { add: [], skip: [] }, done: [], find: "" });
-  $("find").value = "";
+  Object.assign(state, { mine: { add: [], skip: [] }, done: [], loaded: [] });
+  look(false);
   state.problem = null;
   show("Calcul du trajet…");
 });
@@ -1104,7 +1150,7 @@ function pressed(box, name, action) {
     if (button) { action(button.dataset[name]); draw(); }
   });
 }
-pressed("views", "view", (value) => set("view", value));
+pressed("views", "view", (value) => { set("roadView", value); state.finding = false; $("find").hidden = true; });
 pressed("sorts", "sort", (value) => set("sort", value));
 for (const [id, name] of [["at-stop", "atStop"], ["at-end", "atEnd"], ["charge-to", "chargeTo"]]) {
   $(id).addEventListener("input", (event) => { set(name, Number(event.target.value)); draw(); });
@@ -1143,14 +1189,23 @@ $("min-power").addEventListener("change", (event) => {
   if (state.trip) show("Nouvelles bornes…", { keepRoute: true });
 });
 $("stop-close").addEventListener("click", () => pick(state.stop));
-$("leave").addEventListener("click", () => { if (state.driving) setTimeout(charged, 300); else leave(); }); // once the navigation is open
-$("whole-trip").addEventListener("click", leave);
+$("leave").addEventListener("click", leave);
+$("reload").addEventListener("click", () => setTimeout(() => {
+  state.mine.add = state.loaded = view().plan?.stops.map((stop) => stop.id) ?? [];
+  saveTrip();
+  draw();
+}, 300));
 $("finish").addEventListener("click", finish);
-$("find-open").addEventListener("click", () => {
-  $("find").hidden = !$("find").hidden;
-  $("find-open").setAttribute("aria-expanded", String(!$("find").hidden));
-  if ($("find").hidden) { state.find = $("find").value = ""; draw(); } else $("find").focus();
-});
+/** Opens or closes the search of a charger by name. */
+function look(open) {
+  state.finding = open;
+  state.find = $("find").value = "";
+  $("find").hidden = !open;
+  $("find-open").setAttribute("aria-expanded", String(open));
+  draw();
+  if (open) $("find").focus();
+}
+for (const id of ["find-open", "find-trip"]) $(id).addEventListener("click", () => look(!state.finding));
 $("find").addEventListener("input", (event) => { state.find = event.target.value; state.stop = null; draw(); });
 for (const id of ["later", "hidden-stops"]) {
   $(id).addEventListener("toggle", () => {
@@ -1195,7 +1250,6 @@ document.addEventListener("visibilitychange", () => {
 
 barColor();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-if (!mapsKey && !load("settings")?.view) state.settings.view = "list";
 const kept = restoreTrip();
 if (kept) shownEnds = ends();
 const shared = await readShared().catch(() => false);

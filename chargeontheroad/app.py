@@ -246,6 +246,7 @@ def create_app(
             "calculatedAt": now.isoformat(),
             "departure": later.isoformat() if later else None,
             "destination": dict(zip(("lat", "lng"), routes[0].destination, strict=True)),
+            "celsius": celsius,
             "consumption": weather.consumption(celsius),
             "routes": [
                 {
