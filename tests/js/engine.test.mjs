@@ -188,7 +188,9 @@ test("an unknown price is counted apart, never as free", () => {
 
 test("a full charge takes much longer than one to 80 %", () => {
   assert.ok(Math.abs(chargeSeconds(10, 80, 350) / 60 - 25) < 3);
-  assert.ok(chargeSeconds(80, 100, 350) > chargeSeconds(10, 50, 350));
+  assert.ok(Math.abs(chargeSeconds(80, 100, 350) / 60 - 17.4) < 1); // measured
+  assert.ok(Math.abs(chargeSeconds(40, 100, 100) / 60 - 38.4) < 3); // measured, at a charger giving about 100 kW
+  assert.ok(chargeSeconds(80, 100, 350) > chargeSeconds(20, 50, 350));
   assert.ok(chargeSeconds(10, 80, 50) > 3600);
 });
 

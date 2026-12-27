@@ -13,8 +13,9 @@ const ASSUMED_PRICE = 0.75; // to compare a charger without a known price, never
 const LOW_ENOUGH = 40; // percent: nobody stops to charge a battery that is still three quarters full
 const LEFT_VALUE = 0.35; // euros per kWh still in the battery at the destination, to compare plans
 const LOSSES = 1.08;
-// Battery that can be used, and charging power by level: rounded from a large electric SUV
-export const CAR = { usableKwh: 79, curve: [[0, 130], [10, 175], [30, 175], [50, 140], [60, 115], [70, 95], [80, 70], [90, 40], [100, 12]] };
+// Battery that can be used, and charging power by level: a large electric SUV, from the curves published for
+// it and, above 80 %, from a real charge, which held its power better than they say
+export const CAR = { usableKwh: 79, curve: [[0, 130], [10, 175], [30, 175], [50, 140], [60, 115], [70, 95], [80, 78], [85, 71], [90, 63], [95, 49], [100, 27]] };
 
 export function distance(a, b) {
   const lat1 = a[0] * RAD, lat2 = b[0] * RAD;
