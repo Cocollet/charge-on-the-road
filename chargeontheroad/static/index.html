@@ -6,157 +6,133 @@
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#121212">
 <meta name="cookie-domain" content="{{COOKIE_DOMAIN}}">
-<meta name="mascots" content="{{MASCOTS}}">
+<meta name="maps-key" content="{{MAPS_KEY}}">
 <title>ChargeOnTheRoad</title>
 <link rel="icon" href="{{ICON}}" type="image/svg+xml">
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="stylesheet" href="/static/tokens.css">
 {{THEME_STYLES}}
 <link rel="stylesheet" href="/static/app.css">
-<script type="module" src="/static/app.js"></script>
+<style nonce="{{NONCE}}"></style>
+<script type="module" nonce="{{NONCE}}" src="/static/app.js"></script>
 </head>
 <body>
 
 <svg hidden>
   <symbol id="icon-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.500 4.500"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></symbol>
-  <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
-  <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.2 8.2 0 1 0 10.2 10.2z"/></symbol>
+  <symbol id="icon-food" viewBox="0 0 24 24"><path d="M7 3v18M4 3v5a3 3 0 0 0 6 0V3M17 21v-7M17 14c-2.500 0-3-2-3-5s1.500-6 3-6z"/></symbol>
+  <symbol id="icon-cafe" viewBox="0 0 24 24"><path d="M4 9h12v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4zM16 10h2a2.500 2.500 0 0 1 0 5h-2M8 3v3M12 3v3"/></symbol>
+  <symbol id="icon-shop" viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6zM9 8a3 3 0 0 1 6 0"/></symbol>
+  <symbol id="icon-toilets" viewBox="0 0 24 24"><circle cx="7" cy="4.500" r="1.500"/><circle cx="17" cy="4.500" r="1.500"/><path d="M5 9h4v6H8v5H6v-5H5zM17 8l-3 7h2v5h2v-5h2zM12 4v16"/></symbol>
+  <symbol id="icon-playground" viewBox="0 0 24 24"><path d="M4 20L8 4h8l4 16M10 4v10M14 4v10M9 14h6"/></symbol>
+  <symbol id="icon-hotel" viewBox="0 0 24 24"><path d="M3 5v14M3 15h18v4M21 15v-2a3 3 0 0 0-3-3h-8v5"/><circle cx="6.500" cy="11.500" r="1.500"/></symbol>
 </svg>
 
 <noscript><p class="notice">Cette page a besoin de JavaScript.</p></noscript>
 
-<section class="screen" id="screen-destination" aria-labelledby="title-destination" hidden>
-  <header class="bar">
-    <img src="{{ICON}}" alt="" width="28" height="28">
-    <span class="bar-name">ChargeOnTheRoad</span>
-    <button type="button" class="icon-button end" data-go="settings" aria-label="Réglages"><svg aria-hidden="true"><use href="#icon-settings"/></svg></button>
-  </header>
-  <main>
-    <div class="welcome">
-      <img class="mascot" data-mascot="hello" alt="" width="60" height="60" hidden>
-      <h1 id="title-destination">Où vas-tu ?</h1>
-    </div>
-    <button type="button" class="button secondary" id="resume" hidden></button>
-    <form id="destination-form" autocomplete="off">
-      <label for="destination">Destination</label>
-      <input id="destination" type="search" enterkeyhint="search" placeholder="Ville, adresse ou lieu" aria-describedby="destination-help" aria-controls="places">
-      <p class="muted" id="destination-help">Ou partage un lieu depuis Google Maps vers l’app.</p>
-      <div id="places-box" hidden>
-        <ul id="places" aria-label="Lieux trouvés"></ul>
-        <p class="muted small">Google Maps</p>
-      </div>
-      <div class="spread" id="origin-here">
-        <p>Départ de ta position</p>
-        <button type="button" class="link" id="origin-change">Changer</button>
-      </div>
-      <div id="origin-field" hidden>
-        <div class="spread">
-          <label for="origin">Départ</label>
-          <button type="button" class="link" id="origin-reset">Ma position</button>
-        </div>
-        <input id="origin" type="search" enterkeyhint="search" placeholder="Ville, adresse ou lieu" aria-controls="places">
-      </div>
-    </form>
-    <section class="card" aria-labelledby="battery-title">
-      <div class="spread baseline">
-        <h2 class="label" id="battery-title">Batterie</h2>
-        <strong class="huge" id="battery-value">…</strong>
-      </div>
-      <progress id="battery-meter" max="100" value="0" aria-labelledby="battery-title"></progress>
-      <div class="spread">
-        <span class="muted" id="battery-note"></span>
-        <button type="button" class="button secondary" data-edit-battery id="battery-edit">Corriger</button>
-      </div>
-    </section>
-    <div class="spread">
-      <p id="settings-summary"></p>
-      <button type="button" class="link" data-go="settings">Modifier</button>
-    </div>
-    <p class="notice" id="setup-error" role="alert" hidden></p>
-    <button type="button" class="button primary large bottom" id="plan" disabled>Voir les bornes du trajet</button>
-  </main>
-</section>
+<div class="app" id="app" data-view="map">
+  <h1 class="visually-hidden">ChargeOnTheRoad</h1>
+  <div class="map" id="map"></div>
+  <p class="map-missing" id="map-missing" hidden></p>
 
-<section class="screen" id="screen-ready" aria-labelledby="ready-destination" hidden>
-  <header class="bar with-back">
-    <button type="button" class="back" data-go="destination" aria-label="Changer de destination"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
-    <span class="bar-name">Ton trajet</span>
+  <header class="top">
+    <div class="search">
+      <button type="button" class="search-open" id="search-open">
+        <svg aria-hidden="true"><use href="#icon-search"/></svg>
+        <span><strong id="trip-title">Où vas-tu ?</strong><small id="trip-note"></small></span>
+      </button>
+      <button type="button" class="battery" id="battery-edit"><strong id="battery-value">…</strong><small id="battery-note"></small></button>
+      <button type="button" class="icon-button" id="settings-open" aria-label="Réglages"><svg aria-hidden="true"><use href="#icon-settings"/></svg></button>
+    </div>
+    <div class="filters">
+      <div class="segmented" id="views" role="group" aria-label="Affichage">
+        <button type="button" data-view="map">Carte</button><button type="button" data-view="list">Liste</button>
+      </div>
+      <select id="min-power" aria-label="Puissance minimale">
+        <option value="50">50 kW et plus</option><option value="100">100 kW et plus</option>
+        <option value="150">150 kW et plus</option><option value="250">250 kW et plus</option>
+      </select>
+      <select id="max-detour" aria-label="Détour maximal">
+        <option value="2">2 min max</option><option value="5">5 min max</option>
+        <option value="8">8 min max</option><option value="12">12 min max</option>
+      </select>
+    </div>
+    <p class="notice" id="notice" role="status" hidden></p>
   </header>
-  <main>
-    <div>
-      <h1 id="ready-destination"></h1>
-      <p class="lead" id="ready-summary"></p>
-      <p class="muted small">Google Maps</p>
-    </div>
-    <dl class="card figures">
-      <div><dt>bornes sur la route</dt><dd id="ready-stops"></dd></div>
-      <div><dt>avec un prix</dt><dd id="ready-priced"></dd></div>
-      <div><dt id="ready-charges-label">recharges à prévoir</dt><dd id="ready-charges"></dd></div>
-    </dl>
-    <section>
-      <h2>Les premières</h2>
-      <ul class="preview" id="ready-list"></ul>
-      <p class="muted" id="ready-empty" hidden></p>
-    </section>
-    <div class="bottom stack">
-      <a class="button primary large" id="open-waze" target="_blank" rel="noopener">Partir avec Waze</a>
-      <a class="button secondary large" id="open-google" target="_blank" rel="noopener">Partir avec Google Maps</a>
-    </div>
-  </main>
-</section>
 
-<section class="screen drive" id="screen-drive" aria-labelledby="drive-title" hidden>
-  <header class="drive-bar">
-    <button type="button" class="plain" data-edit-battery aria-label="Corriger la batterie">
-      <strong id="drive-battery"></strong><span id="drive-battery-note"></span>
-    </button>
-    <button type="button" class="plain right" data-go="ready" aria-label="Voir le trajet">
-      <strong class="serif" id="drive-destination"></strong><span id="drive-traffic"></span>
-    </button>
-  </header>
-  <div class="banner" id="drive-banner" role="status" hidden>
-    <img class="mascot" data-mascot="slow" alt="" width="44" height="44" hidden>
-    <p id="drive-banner-text"></p>
-  </div>
-  <main>
-    <h1 class="visually-hidden" id="drive-title">Prochaines bornes</h1>
+  <main class="list" id="list">
+    <p class="empty" id="empty"></p>
+    <div class="list-head" id="list-head" hidden>
+      <span id="list-count"></span>
+      <div class="sort" id="sorts" role="group" aria-label="Trier par"><button type="button" data-sort="time">Temps</button><button type="button" data-sort="price">Prix</button></div>
+    </div>
     <ol class="stops" id="stops"></ol>
-    <p class="notice" id="drive-empty" hidden></p>
+    <details id="later" hidden><summary><span>Après une recharge</span><small></small></summary><ol class="stops"></ol></details>
+    <details id="hidden-stops" hidden><summary><span>Masquées, détour trop long</span><small></small></summary><ol class="stops"></ol></details>
+    <p class="muted" id="sources" hidden>Google Maps · Commodités : © contributeurs OpenStreetMap</p>
   </main>
-  <footer class="spread muted small"><span id="drive-hidden"></span><span class="nowrap">Google Maps</span></footer>
-</section>
 
-<section class="screen" id="screen-settings" aria-labelledby="title-settings" hidden>
-  <header class="bar with-back">
-    <button type="button" class="back" id="settings-back" aria-label="Retour"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
-    <h1 class="bar-name" id="title-settings">Réglages</h1>
-    <button type="button" class="icon-button end" id="theme-toggle"><svg class="sun" aria-hidden="true"><use href="#icon-sun"/></svg><svg class="moon" aria-hidden="true"><use href="#icon-moon"/></svg></button>
-  </header>
-  <main class="wide-gap">
-    <fieldset data-setting="minPowerKw" data-unit="kW">
-      <legend>Puissance minimale</legend>
-      <div class="choices" data-values="50 100 150 250"></div>
-    </fieldset>
-    <fieldset data-setting="maxDetourMin" data-unit="min">
-      <legend>Détour maximal</legend>
-      <div class="choices" data-values="2 5 8 12"></div>
-      <p class="muted">Au-delà, la borne est masquée.</p>
-    </fieldset>
-    <fieldset data-setting="alertPercent" data-unit="%">
-      <legend>Alerte batterie à l’arrivée</legend>
-      <div class="choices" data-values="5 10 15 20"></div>
-    </fieldset>
-    <section class="card">
-      <div class="spread">
-        <h2 id="car-name">Ta voiture</h2>
-        <span class="badge" id="car-badge"></span>
+  <footer class="sheet" id="sheet" hidden>
+    <section id="stop-sheet" aria-labelledby="stop-name" hidden>
+      <div class="stop-title">
+        <div><h2 id="stop-name"></h2><p class="muted" id="stop-info"></p></div>
+        <button type="button" class="icon-button plain" id="stop-close" aria-label="Fermer"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
       </div>
-      <p id="car-text"></p>
+      <dl class="figures">
+        <div><dt id="stop-km"></dt><dd id="stop-time"></dd></div>
+        <div><dt id="stop-arrival-note"></dt><dd id="stop-arrival"></dd></div>
+        <div><dt id="stop-price-note"></dt><dd id="stop-price"></dd></div>
+      </dl>
+      <p class="plan-note" id="stop-plan" hidden></p>
+      <ul class="amenities" id="stop-amenities"></ul>
+      <a class="button primary" id="stop-go" target="_blank" rel="noopener">Ajouter l’arrêt</a>
+      <a class="link" id="stop-google" target="_blank" rel="noopener">Trajet avec cet arrêt dans Google Maps</a>
     </section>
-    <p class="muted small">Bornes et prix : transport.data.gouv.fr et QualiCharge, Licence Ouverte. Aires : © contributeurs OpenStreetMap, ODbL. Météo : Open-Meteo, CC BY 4.0.</p>
-  </main>
-</section>
+    <section id="trip-sheet" aria-label="Parcours">
+      <div class="routes" id="routes" role="group" aria-label="Parcours possibles"></div>
+      <a class="button primary" id="leave" target="_blank" rel="noopener">Partir</a>
+    </section>
+  </footer>
+</div>
+
+<dialog class="search-dialog" id="search-dialog" aria-label="Choisir le trajet">
+  <form id="search-form" autocomplete="off">
+    <div class="field"><button type="button" class="icon-button plain" id="search-close" aria-label="Retour"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
+      <input id="destination" type="search" enterkeyhint="search" placeholder="Où vas-tu ?" aria-label="Destination" aria-controls="places"></div>
+    <div class="field"><span class="field-label">De</span>
+      <input id="origin" type="search" enterkeyhint="search" placeholder="Ta position" aria-label="Départ" aria-controls="places"></div>
+    <p class="notice" id="search-error" role="alert" hidden></p>
+    <ul class="places" id="places" aria-label="Lieux trouvés"></ul>
+    <p class="muted" id="places-source" hidden>Google Maps</p>
+  </form>
+</dialog>
+
+<dialog class="settings" id="settings" aria-labelledby="settings-title">
+  <header><button type="button" class="icon-button plain" id="settings-close" aria-label="Retour"><svg aria-hidden="true"><use href="#icon-back"/></svg></button><h2 id="settings-title">Réglages</h2></header>
+  <h3>Voiture</h3>
+  <div class="line"><span><strong id="car-name">Ta voiture</strong><small id="car-text"></small></span><span class="badge" id="car-badge"></span></div>
+  <h3>Garder au moins, en arrivant à une borne</h3>
+  <div class="segmented wide" id="at-stop" role="group" aria-label="Garder au moins, en arrivant à une borne">
+    <button type="button" data-level="5">5 %</button><button type="button" data-level="10">10 %</button><button type="button" data-level="15">15 %</button><button type="button" data-level="20">20 %</button>
+  </div>
+  <h3>Garder au moins, à destination</h3>
+  <div class="segmented wide" id="at-end" role="group" aria-label="Garder au moins, à destination">
+    <button type="button" data-level="5">5 %</button><button type="button" data-level="10">10 %</button><button type="button" data-level="15">15 %</button><button type="button" data-level="20">20 %</button><button type="button" data-level="30">30 %</button><button type="button" data-level="50">50 %</button>
+  </div>
+  <h3>Recharger jusqu’à</h3>
+  <div class="segmented wide" id="levels" role="group" aria-label="Recharger jusqu’à">
+    <button type="button" data-level="80">80 %</button><button type="button" data-level="90">90 %</button><button type="button" data-level="100">100 %</button>
+  </div>
+  <h3>Affichage</h3>
+  <div class="segmented wide" id="themes" role="group" aria-label="Thème">
+    <button type="button" data-theme-choice="dark">Sombre</button><button type="button" data-theme-choice="light">Clair</button>
+  </div>
+  <p class="muted">Coûts estimés pour une batterie de 79 kWh, avec le prix public de chaque borne, sans abonnement.</p>
+  <p class="muted">Bornes et prix : transport.data.gouv.fr et QualiCharge, Licence Ouverte. Aires et commodités : © contributeurs OpenStreetMap, ODbL. Météo : Open-Meteo, CC BY 4.0. Itinéraires et lieux : Google Maps.</p>
+</dialog>
 
 <dialog id="battery-dialog" aria-labelledby="battery-dialog-title">
   <form method="dialog">

@@ -1,35 +1,45 @@
 import {
-  Odometer, addReading, batteryNow, chargesNeeded, consumption, distance, makeLine, preferCar, project, sharedPlace, upcoming,
+  Odometer, addReading, batteryNow, byPrice, consumption, distance, makeLine, markCheapest, markExtraCharges,
+  planCharges, preferCar, project, sameRoute, secondsAt, sharedPlace, sortOut, upcoming,
 } from "./engine.js";
+import { TripMap, loadGoogle } from "./map.js";
 
 const REFRESH_MS = 5 * 60 * 1000;
 const RETRY_MS = 45 * 1000;
 const BATTERY_MS = 2 * 60 * 1000; // the server asks the car every ten minutes at most
 const OFF_ROUTE_M = 300;
 const KEEP_MS = 30 * 24 * 3600 * 1000;
-const DEFAULTS = { minPowerKw: 150, maxDetourMin: 5, alertPercent: 15 };
+const RESUME_MS = 12 * 3600 * 1000;
+const DEFAULTS = { minPowerKw: 150, maxDetourMin: 5, atStop: 15, atEnd: 15, chargeTo: 100, view: "map", sort: "time" };
 
 const $ = (id) => document.getElementById(id);
 const meta = (name) => document.querySelector(`meta[name="${name}"]`);
+const wide = matchMedia("(min-width: 900px)");
 
 const state = {
-  screen: "destination",
   settings: { ...DEFAULTS, ...load("settings") },
-  destination: null,
+  destination: null, // {id, name}
   origin: null, // place typed as departure; null = current position
-  trip: null,
-  line: null,
+  trip: null, // {id, calculatedAt, destination, consumption, routes: [{name, lengthM, seconds, line, profile, stops, drawn}]}
+  route: 0,
+  stop: null, // id of the charger touched
+  amenities: new Map(),
+  busy: null, // text shown while something is being worked out
   approximate: false, // times worked out here, without traffic
-  position: null, // {lat, lng, heading, time, accuracy}
+  driving: false,
+  position: null, // {lat, lng, heading, time}
   alongM: 0,
   odometer: new Odometer(load("odometer")),
   readings: load("readings") || [],
   car: { connected: false },
   offRoute: 0,
-  nextRefresh: 0,
+  nextRefresh: Infinity,
   refreshing: false,
+  drawnAt: 0,
   problem: null, // null | "offline" | "session" | text from the server
 };
+
+const route = () => state.trip?.routes[state.route] ?? null;
 
 // ---------------------------------------------------------------- storage on this phone
 
@@ -43,21 +53,24 @@ function save(name, value) {
 
 /** What Google computed (times, detours) is not kept: only coordinates, for 30 days, and open data. */
 function saveTrip() {
-  const { trip, destination } = state;
+  const { trip, destination, driving } = state, { line, lengthM, stops } = route();
   save("trip", {
-    savedAt: Date.now(), destination, line: trip.line, lengthM: trip.lengthM, consumption: trip.consumption,
-    stops: trip.stops.map(({ seconds, detourSeconds, ...open }) => open), end: trip.destination,
+    savedAt: Date.now(), destination, driving, line, lengthM, consumption: trip.consumption, end: trip.destination,
+    stops: stops.map(({ detourSeconds, measured, ...open }) => open),
   });
 }
 
 function restoreTrip() {
   const kept = load("trip");
   if (!kept || Date.now() - kept.savedAt > KEEP_MS) { localStorage.removeItem("trip"); return false; }
+  if (Date.now() - kept.savedAt > RESUME_MS) return false;
   state.destination = kept.destination;
+  state.driving = Boolean(kept.driving);
+  const stops = kept.stops.map((stop) => ({ ...stop, detourSeconds: 0, measured: false }));
   setTrip({
-    calculatedAt: null, line: kept.line, lengthM: kept.lengthM, consumption: kept.consumption, profile: null,
-    destination: kept.end, hidden: 0, seconds: null, stops: kept.stops.map((stop) => ({ ...stop, detourSeconds: 0 })),
-  });
+    id: null, calculatedAt: null, destination: kept.end, consumption: kept.consumption,
+    routes: [{ name: "", lengthM: kept.lengthM, seconds: null, line: kept.line, profile: null, stops }],
+  }, 0);
   state.approximate = true;
   return true;
 }
@@ -69,7 +82,7 @@ class ApiError extends Error {
 }
 
 async function api(path, body) {
-  const options = { redirect: "manual", signal: AbortSignal.timeout(30000) };
+  const options = { redirect: "manual", signal: AbortSignal.timeout(60000) };
   if (body) Object.assign(options, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -83,7 +96,7 @@ async function api(path, body) {
 
 function explain(error) {
   if (error.kind === "offline") return "Pas de réseau, ou serveur injoignable.";
-  if (error.kind === "session") return "Session expirée : recharge la page pour te reconnecter.";
+  if (error.kind === "session") return "Accès refusé : active le VPN de la maison, puis recharge la page.";
   return error.message;
 }
 
@@ -95,8 +108,8 @@ function locate() {
     navigator.geolocation.getCurrentPosition(
       (found) => { onPosition(found); resolve(state.position); },
       (error) => reject(new Error(error.code === 1
-        ? "Autorise la position pour cette page, dans les réglages du navigateur."
-        : "Position introuvable. Réessaie dehors.")),
+        ? "Autorise la position pour cette page, ou choisis un lieu de départ."
+        : "Position introuvable. Réessaie dehors, ou choisis un lieu de départ.")),
       { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 },
     );
   });
@@ -118,8 +131,8 @@ function onPosition({ coords, timestamp }) {
   };
   const straight = before ? distance([before.lat, before.lng], here) : 0;
   let driven = straight > 25 ? straight : 0;
-  if (state.line && !state.origin) {
-    const place = project(state.line, here, state.alongM || null);
+  if (state.driving && route()) {
+    const place = project(route().drawn, here, state.alongM || null);
     state.offRoute = place.offsetM > OFF_ROUTE_M ? state.offRoute + 1 : 0;
     if (!state.offRoute) {
       const progress = place.alongM - state.alongM;
@@ -134,7 +147,14 @@ function onPosition({ coords, timestamp }) {
   } else if (before) {
     state.position = { ...state.position, lat: before.lat, lng: before.lng }; // standing still: ignore the GPS noise
   }
-  if (state.screen === "drive") { drawDrive(); refreshIfNeeded(); }
+  if (map) map.drawMe(state.position);
+  if (state.driving) moved(before ? 3000 - (Date.now() - state.drawnAt) : 0);
+}
+
+let waiting = null;
+/** The phone gives a position every second: drawing every three is enough. */
+function moved(delay) {
+  waiting ??= setTimeout(() => { waiting = null; draw(); refreshIfNeeded(); }, Math.max(0, delay));
 }
 
 // ---------------------------------------------------------------- battery
@@ -155,92 +175,124 @@ async function readBattery() {
     state.car.connected = found.connected;
     if (found.name) state.car.name = found.name;
     if (found.percent !== null) {
-      state.car.seen = true;
-      state.car.last = { percent: found.percent, time: found.measuredAt ? Math.min(Date.parse(found.measuredAt), Date.now()) : null };
+      const time = found.measuredAt ? Math.min(Date.parse(found.measuredAt), Date.now()) : null;
+      state.car.last = { percent: found.percent, time };
       // Without the time of the measure, a value that has not changed is not a new reading
       const last = state.readings[state.readings.length - 1];
-      if (found.measuredAt) record(found.percent, Math.min(Date.parse(found.measuredAt), Date.now()), "car");
+      if (time) record(found.percent, time, "car");
       else if (!last || last.percent !== found.percent) record(found.percent, Date.now(), "car");
     }
   } catch { /* the last value stays, with its age */ }
   draw();
 }
 
-const dialog = $("battery-dialog");
-function editBattery() {
-  const level = battery();
+const batteryDialog = $("battery-dialog");
+$("battery-edit").addEventListener("click", () => {
+  const level = battery(), { last } = state.car;
   $("battery-input").value = Math.round(level?.percent ?? 80);
   showBatteryInput();
-  const { last } = state.car;
   $("battery-from-car").hidden = !last?.time || level?.source !== "typed";
   if (last?.time) $("battery-from-car").textContent = `Valeur de la voiture : ${last.percent}\u00a0%`;
-  dialog.showModal();
-}
+  batteryDialog.showModal();
+});
 function showBatteryInput() { $("battery-output").value = `${$("battery-input").value} %`; }
 $("battery-input").addEventListener("input", showBatteryInput);
-dialog.addEventListener("close", () => {
-  if (dialog.returnValue === "save") record(Number($("battery-input").value), Date.now(), "typed");
-  if (dialog.returnValue === "car") {
+batteryDialog.addEventListener("close", () => {
+  if (batteryDialog.returnValue === "save") record(Number($("battery-input").value), Date.now(), "typed");
+  if (batteryDialog.returnValue === "car") {
     const { percent, time } = state.car.last;
     state.readings = preferCar(state.readings, { percent, time, source: "car", driven: state.odometer.at(time) });
     save("readings", state.readings);
   }
-  dialog.returnValue = "";
+  batteryDialog.returnValue = "";
   draw();
 });
 
 // ---------------------------------------------------------------- trip
 
-function setTrip(trip) {
+function setTrip(trip, chosen) {
+  for (const r of trip.routes) r.drawn = makeLine(r.line, r.lengthM);
   state.trip = trip;
-  state.line = makeLine(trip.line, trip.lengthM);
+  state.route = chosen;
   state.approximate = false;
   state.offRoute = 0;
-  state.alongM = state.position && trip.calculatedAt === null
-    ? project(state.line, [state.position.lat, state.position.lng]).alongM : 0;
+  state.alongM = state.driving && state.position && !trip.calculatedAt
+    ? project(route().drawn, [state.position.lat, state.position.lng]).alongM : 0;
 }
 
+let round = 0; // an answer that comes after a newer question is dropped
+
 async function calculate() {
+  const mine = ++round;
   const { position, origin, destination, settings } = state;
   const trip = await api("/api/trip", {
     ...(origin ? { origin: { placeId: origin.id } }
       : { origin: { lat: position.lat, lng: position.lng }, heading: position.heading }),
-    destination: destination.id ? { placeId: destination.id } : { lat: destination.lat, lng: destination.lng },
-    minPowerKw: settings.minPowerKw, maxDetourMin: settings.maxDetourMin,
+    destination: { placeId: destination.id }, minPowerKw: settings.minPowerKw,
   });
-  setTrip(trip);
+  if (mine !== round) return;
+  // On the road, or for a new filter: stay on the route already chosen
+  const previous = state.trip && state.keepRoute ? route().drawn : null;
+  const chosen = previous ? sameRoute(trip.routes.map((r) => makeLine(r.line, r.lengthM)), previous) : 0;
+  setTrip(trip, chosen);
   state.problem = null;
+  state.nextRefresh = Date.now() + REFRESH_MS;
   saveTrip();
+  measure(); // the list is there already, with estimated detours
 }
 
-$("plan").addEventListener("click", async (event) => {
-  const button = event.currentTarget;
-  button.disabled = true;
-  button.classList.add("busy");
-  button.textContent = "Calcul du trajet…";
-  $("setup-error").hidden = true;
+/** The exact detours of the route shown, then what there is around its chargers. */
+async function measure() {
+  const { trip } = state, index = state.route, shown = trip.routes[index];
+  if (!trip.id || shown.measured) return;
+  shown.measured = true;
+  try {
+    const { stops } = await api(`/api/trip/${trip.id}/${index}`, {});
+    if (state.trip !== trip) return;
+    shown.stops = stops;
+    if (index === state.route) saveTrip();
+    draw();
+  } catch (error) {
+    shown.measured = false;
+    if (state.trip === trip && error.kind === "server") { state.problem = error.message; draw(); }
+    return;
+  }
+  const { kept } = view();
+  const ids = kept.filter((row) => !state.amenities.has(row.id)).map((row) => row.id).slice(0, 80);
+  if (!ids.length) return;
+  try {
+    const { amenities } = await api(`/api/trip/${trip.id}/${index}/amenities`, { ids });
+    for (const [id, found] of Object.entries(amenities)) state.amenities.set(id, found);
+    draw();
+  } catch { /* nice to have only */ }
+}
+
+/** A new question from the person: another place, another filter. */
+async function show(text, { keepRoute = false } = {}) {
+  if (!state.destination) return;
+  state.busy = text;
+  state.keepRoute = keepRoute;
+  state.stop = null;
+  draw();
   try {
     if (!state.origin) await locate();
     await calculate();
-    go("ready");
+    fitted = null;
   } catch (error) {
-    $("setup-error").textContent = error.kind ? explain(error) : error.message;
-    $("setup-error").hidden = false;
-  } finally {
-    button.classList.remove("busy");
-    button.textContent = "Voir les bornes du trajet";
-    allowPlan();
+    state.problem = error.kind ? explain(error) : error.message;
   }
-});
+  state.busy = null;
+  draw();
+}
 
 async function refreshIfNeeded() {
-  if (state.refreshing || !state.position || !state.destination || document.hidden) return;
+  if (!state.driving || state.refreshing || !state.position || !state.destination || document.hidden) return;
   const now = Date.now();
   if (now < state.nextRefresh && !(state.offRoute >= 3 && now > state.nextRefresh - REFRESH_MS + 20000)) return;
   state.refreshing = true;
+  state.keepRoute = true;
   try {
     await calculate();
-    state.nextRefresh = Date.now() + REFRESH_MS;
   } catch (error) {
     state.problem = error.kind === "server" ? error.message : error.kind;
     state.nextRefresh = Date.now() + RETRY_MS;
@@ -251,187 +303,61 @@ async function refreshIfNeeded() {
   draw();
 }
 
-// ---------------------------------------------------------------- destination
-
-let session = crypto.randomUUID();
-let typing = null;
-let asked = 0;
-
-let field = "destination"; // the one being filled: both share the list of places found
-
-function allowPlan() {
-  $("plan").disabled = !state.destination || Boolean($("origin").value.trim() && !state.origin);
-}
-
-for (const name of ["destination", "origin"]) $(name).addEventListener("input", (event) => {
-  field = name;
-  state[name] = null;
-  allowPlan();
-  clearTimeout(typing);
-  asked++;
-  const text = event.target.value.trim();
-  if (text.length < 3) { showPlaces([]); return; }
-  typing = setTimeout(() => search(text), 350);
-});
-
-$("destination-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const first = $("places").querySelector("button");
-  if (first) first.click();
-});
-
-$("origin-change").addEventListener("click", () => {
-  $("origin-here").hidden = true;
-  $("origin-field").hidden = false;
-  $("origin").focus();
-});
-
-function leaveFromHere() {
-  state.origin = null;
-  $("origin").value = "";
-  $("origin-field").hidden = true;
-  $("origin-here").hidden = false;
-  if (field === "origin") { clearTimeout(typing); asked++; showPlaces([]); }
-  allowPlan();
-}
-$("origin-reset").addEventListener("click", leaveFromHere);
-
-async function search(text) {
-  const number = ++asked;
-  try {
-    const near = state.position ? { lat: state.position.lat, lng: state.position.lng } : null;
-    const { places } = await api("/api/places", { text, session, near });
-    if (number !== asked) return;
-    $("setup-error").hidden = places.length > 0;
-    $("setup-error").textContent = "Aucun lieu trouvé.";
-    showPlaces(places);
-  } catch (error) {
-    if (number !== asked) return;
-    showPlaces([]);
-    $("setup-error").textContent = explain(error);
-    $("setup-error").hidden = false;
-  }
-}
-
-function showPlaces(places) {
-  $(field === "origin" ? "origin-field" : "destination-help").after($("places-box"));
-  $("places-box").hidden = !places.length;
-  $("places").replaceChildren(...places.map((place) => {
-    const item = document.createElement("li");
-    const button = make("button", place.name);
-    button.type = "button";
-    if (place.detail) button.append(make("span", place.detail));
-    button.addEventListener("click", () => choose(place));
-    item.append(button);
-    return item;
-  }));
-}
-
-function choose(place) {
-  state[field] = { id: place.id, name: place.name };
-  asked++;
-  session = crypto.randomUUID();
-  $(field).value = place.detail ? `${place.name}, ${place.detail}` : place.name;
-  $(field).blur();
-  showPlaces([]);
-  allowPlan();
-}
-
-async function readShared() {
-  if (!new URLSearchParams(location.search).has("shared")) return false;
-  history.replaceState(history.state, "", "/");
-  const cache = await caches.open("shared");
-  const text = sharedPlace(await (await cache.match("/shared-text"))?.text());
-  await cache.delete("/shared-text");
-  if (!text) return false;
-  $("destination").value = text;
-  search(text);
-  return true;
-}
-
-// ---------------------------------------------------------------- settings
-
-for (const field of document.querySelectorAll("[data-setting]")) {
-  const { setting, unit } = field.dataset;
-  const box = field.querySelector(".choices");
-  for (const value of box.dataset.values.split(" ").map(Number)) {
-    const button = make("button", `${value} ${unit}`);
-    button.type = "button";
-    button.addEventListener("click", () => {
-      state.settings[setting] = value;
-      save("settings", state.settings);
-      if (setting !== "alertPercent") state.nextRefresh = 0;
-      draw();
-    });
-    button.dataset.value = value;
-    box.append(button);
-  }
-}
-
-$("theme-toggle").addEventListener("click", () => {
-  const light = document.documentElement.dataset.theme !== "light";
-  if (light) document.documentElement.dataset.theme = "light"; else delete document.documentElement.dataset.theme;
-  const shared = meta("cookie-domain").content;
-  const domain = shared && location.hostname.endsWith(`.${shared}`) ? `; Domain=${shared}` : "";
-  const secure = location.protocol === "https:" ? "; Secure" : "";
-  document.cookie = `cc-theme=${light ? "light" : "dark"}; Path=/; Max-Age=31536000; SameSite=Lax${domain}${secure}`;
-  drawTheme();
-});
-
-function drawTheme() {
-  const light = document.documentElement.dataset.theme === "light";
-  $("theme-toggle").setAttribute("aria-label", light ? "Passer au thème sombre" : "Passer au thème clair");
-  meta("theme-color").content = getComputedStyle(document.documentElement).getPropertyValue("--cc-surface").trim();
-}
-
-// ---------------------------------------------------------------- screens
-
-function go(screen, { push = true } = {}) {
-  if (push && screen !== state.screen) history.pushState({ screen }, "");
-  state.screen = screen;
-  if (screen === "drive") { follow(); keepAwake(); }
-  draw();
-  window.scrollTo(0, 0);
-}
-
-for (const element of document.querySelectorAll("[data-go]")) element.addEventListener("click", () => go(element.dataset.go));
-for (const element of document.querySelectorAll("[data-edit-battery]")) element.addEventListener("click", editBattery);
-$("settings-back").addEventListener("click", () => history.back());
-window.addEventListener("popstate", (event) => go(event.state?.screen || "destination", { push: false }));
-for (const id of ["open-waze", "open-google"]) $(id).addEventListener("click", () => {
-  state.nextRefresh = Date.now() + REFRESH_MS;
-  if (state.origin) { // on the road, only the real position counts
-    leaveFromHere();
-    state.approximate = true;
-    state.nextRefresh = 0;
-  }
-  setTimeout(() => go("drive"), 300);
-});
-
-let lock = null;
-async function keepAwake() {
-  if (state.screen !== "drive" || document.hidden || (lock && !lock.released)) return;
-  try { lock = await navigator.wakeLock?.request("screen"); } catch { /* low battery: the phone decides */ }
-}
-
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
+function leave() {
+  if (state.origin) { state.origin = null; $("origin").value = ""; } // on the road, only the real position counts
+  state.driving = true;
+  state.nextRefresh = Math.min(state.nextRefresh, Date.now() + REFRESH_MS);
+  saveTrip();
+  follow();
   keepAwake();
-  readBattery();
-  if (state.screen === "drive") refreshIfNeeded();
-});
+  setTimeout(draw, 300);
+}
+
+// ---------------------------------------------------------------- what is worth showing
+
+/** Everything the list and the map need, for the route chosen or another one. */
+function view(index = state.route) {
+  const r = state.trip.routes[index], { atStop, atEnd, maxDetourMin, chargeTo } = state.settings;
+  const levels = { atStop, atEnd, most: chargeTo };
+  const percent = battery()?.percent ?? null, per100 = perHundred();
+  const alongM = index === state.route ? state.alongM : 0;
+  const left = r.lengthM - alongM;
+  const rows = upcoming(r, alongM, percent, per100, atStop);
+  const { kept, hidden } = sortOut(rows, maxDetourMin);
+  const marked = markCheapest(markExtraCharges(kept, left, percent, per100, levels));
+  const groups = sortOut(marked, maxDetourMin);
+  if (!groups.reachable.length && groups.later.length) groups.reachable.push({ ...groups.later.shift(), outOfReach: true });
+  const plan = planCharges(marked, left, percent, per100, levels);
+  const order = new Map((plan?.stops ?? []).map((stop, i) => [stop.id, { ...stop, number: i + 1 }]));
+  return { ...groups, hidden, plan, order, left };
+}
 
 // ---------------------------------------------------------------- drawing
 
 function make(tag, text, className) {
   const element = document.createElement(tag);
-  if (text !== undefined) element.textContent = text;
+  if (text !== undefined && text !== null) element.textContent = text;
   if (className) element.className = className;
   return element;
 }
 
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#icon-${name}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(use);
+  return svg;
+}
+
+const AMENITIES = [
+  ["food", "food", "Restauration"], ["cafe", "cafe", "Café"], ["bakery", "cafe", "Boulangerie"], ["shop", "shop", "Magasin"],
+  ["toilets", "toilets", "Toilettes"], ["playground", "playground", "Jeux pour enfants"], ["hotel", "hotel", "Hôtel"],
+];
 const euros = (price) => `${price.toFixed(2).replace(".", ",")} €`;
 const clock = (time) => new Date(time).toLocaleTimeString("fr-CH", { hour: "2-digit", minute: "2-digit" });
+const title = (row) => (row.name.toLowerCase() === row.network.toLowerCase() ? row.network : `${row.network}, ${row.name}`);
+const plural = (count, one, many) => `${count} ${count > 1 ? many : one}`;
 
 function kilometres(meters) {
   const km = meters / 1000;
@@ -440,170 +366,448 @@ function kilometres(meters) {
 
 function duration(seconds) {
   const minutes = Math.max(1, Math.round(seconds / 60));
-  if (minutes < 100) return `${minutes} min`;
-  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")}`;
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")}`;
 }
 
 function age(ms) {
   const minutes = Math.round(ms / 60000);
   if (minutes < 1) return "à l’instant";
   if (minutes < 60) return `il y a ${minutes} min`;
-  return minutes < 48 * 60 ? `il y a ${Math.round(minutes / 60)} h` : `il y a ${Math.round(minutes / 1440)} jours`;
+  return minutes < 48 * 60 ? `il y a ${Math.round(minutes / 60)} h` : `il y a ${Math.round(minutes / 1440)} j`;
 }
 
-function batteryNote(level) {
-  if (!level) return state.car.connected ? "pas encore reçue" : "à saisir";
-  return `${level.source === "car" ? "lu" : "saisi"} ${age(level.ageMs)}`;
+function access(row) {
+  const minutes = Math.round(row.detourSeconds / 60);
+  if (row.onServiceArea ? minutes <= 3 : minutes <= 1) return "sur la route";
+  return `détour ${row.measured ? "" : "~"}+${minutes} min`;
 }
+
+function arrivalText(row) {
+  if (row.arrival === null) return "?";
+  return `${state.approximate || battery()?.estimated ? "~" : ""}${Math.max(0, Math.round(row.arrival))} %`;
+}
+
+const tilde = () => (state.approximate ? "~" : "");
 
 function draw() {
-  for (const screen of document.querySelectorAll(".screen")) screen.hidden = screen.id !== `screen-${state.screen}`;
-  ({ destination: drawDestination, ready: drawReady, drive: drawDrive, settings: drawSettings })[state.screen]();
-}
-
-function drawDestination() {
+  state.drawnAt = Date.now();
+  const { settings, trip } = state;
   const level = battery();
-  $("battery-value").textContent = level ? `${level.estimated ? "~" : ""}${Math.round(level.percent)} %` : "?";
-  $("battery-meter").value = level?.percent ?? 0;
-  $("battery-edit").textContent = level ? "Corriger" : "Saisir";
-  $("battery-note").textContent = level ? capital(batteryNote(level)) : "Indique le niveau affiché par la voiture.";
-  const { minPowerKw, maxDetourMin } = state.settings;
-  $("settings-summary").replaceChildren(`${minPowerKw} kW au moins`, make("br"), `${maxDetourMin} min de détour au plus`);
+  $("app").dataset.view = settings.view;
+  for (const button of $("views").children) button.setAttribute("aria-pressed", String(button.dataset.view === settings.view));
+  $("min-power").value = settings.minPowerKw;
+  $("max-detour").value = settings.maxDetourMin;
+  $("battery-value").textContent = level ? `${level.estimated ? "~" : ""}${Math.round(level.percent)} %` : "? %";
+  $("battery-note").textContent = level ? (level.source === "car" ? "" : "saisi ") + age(level.ageMs).replace("il y a ", "") : "à saisir";
+  $("battery-edit").setAttribute("aria-label", `Batterie ${$("battery-value").textContent}, corriger`);
+  $("trip-title").textContent = state.destination?.name ?? "Où vas-tu ?";
+  $("trip-note").textContent = tripNote();
+
+  $("notice").hidden = state.problem === null;
+  if (state.problem === "offline") $("notice").textContent = "Pas de réseau : la liste reste, les temps sont estimés.";
+  else if (state.problem === "session") $("notice").textContent = explain({ kind: "session" });
+  else if (state.problem) $("notice").textContent = state.problem;
+
+  const found = trip ? view() : null;
+  drawList(found);
+  drawSheet(found);
+  drawMap(found);
+  drawSettings();
 }
 
-function drawReady() {
-  const { trip, destination } = state;
-  if (!trip) { go("destination", { push: false }); return; }
-  const level = battery();
-  $("ready-destination").textContent = destination.name;
-  const traffic = trip.calculatedAt ? ` avec le trafic de ${clock(trip.calculatedAt)}` : "";
-  $("ready-summary").textContent = (state.origin ? `Depuis ${state.origin.name}, ` : "") + kilometres(trip.lengthM) + (trip.seconds ? `, ${duration(trip.seconds)}${traffic}` : "");
-  $("ready-stops").textContent = trip.stops.length;
-  $("ready-priced").textContent = trip.stops.filter((stop) => stop.price !== null).length;
-  const charges = chargesNeeded(trip.lengthM, level?.percent ?? null, perHundred(), state.settings.alertPercent);
-  $("ready-charges").textContent = charges ?? "?";
-  $("ready-charges-label").textContent = charges === 1 ? "recharge à prévoir" : "recharges à prévoir";
-  const rows = upcoming(trip, state.alongM, level?.percent ?? null, perHundred(), state.settings.alertPercent);
-  $("ready-list").replaceChildren(...rows.slice(0, 3).map((row) => {
-    const item = make("li"), text = make("div");
-    const arrival = row.arrival === null ? "" : `, arrivée à ${Math.max(0, Math.round(row.arrival))} %`;
-    text.append(make("strong", row.name), make("span", kilometres(row.meters) + arrival));
-    item.append(text, make("strong", row.price === null ? "?" : euros(row.price), "amount"));
-    return item;
-  }));
-  $("ready-empty").hidden = rows.length > 0;
-  $("ready-empty").textContent = nothing(trip);
-  const { lat, lng } = trip.destination;
-  $("open-waze").href = `https://waze.com/ul?ll=${lat},${lng}&navigate=yes`;
-  $("open-google").href = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving&dir_action=navigate`;
+function tripNote() {
+  if (state.busy) return state.busy;
+  const { trip } = state;
+  if (!trip) return "";
+  const from = state.driving ? "En route" : state.origin ? `Depuis ${state.origin.name}` : "Depuis ta position";
+  return trip.calculatedAt ? `${from} · trafic de ${clock(trip.calculatedAt)}` : `${from} · sans trafic`;
 }
 
-function nothing(trip) {
-  return trip.hidden
-    ? `${trip.hidden} bornes trouvées, toutes avec un détour trop long. Tu peux l’augmenter dans les réglages.`
-    : "Aucune borne connue sur ce trajet. Pour l’instant, l’app ne connaît que la France.";
+function drawList(found) {
+  $("list-head").hidden = $("sources").hidden = !found;
+  $("empty").hidden = Boolean(found?.reachable.length);
+  $("empty").textContent = emptyText(found);
+  if (!found) {
+    $("stops").replaceChildren();
+    $("later").hidden = $("hidden-stops").hidden = true;
+    return;
+  }
+  for (const button of $("sorts").children) button.setAttribute("aria-pressed", String(button.dataset.sort === state.settings.sort));
+  const sorted = state.settings.sort === "price" ? byPrice : (rows) => rows;
+  $("list-count").textContent = found.reachable[0]?.outOfReach
+    ? "Aucune borne atteignable" : plural(found.reachable.length, "borne atteignable", "bornes atteignables");
+  $("stops").replaceChildren(...sorted(found.reachable).map((row) => line(row, found)));
+  for (const [id, rows] of [["later", found.later], ["hidden-stops", found.hidden]]) {
+    $(id).hidden = !rows.length;
+    $(id).querySelector("small").textContent = plural(rows.length, "borne", "bornes");
+    $(id).querySelector("ol").replaceChildren(...sorted(rows).map((row) => line(row, found)));
+  }
 }
 
-function drawDrive() {
-  const { trip, destination, settings } = state;
-  if (!trip) { go("destination", { push: false }); return; }
-  const level = battery();
-  const approximate = state.approximate || state.problem !== null;
-  $("drive-battery").textContent = level ? `${level.estimated ? "~" : ""}${Math.round(level.percent)} %` : "? %";
-  $("drive-battery-note").textContent = batteryNote(level);
-  $("drive-destination").textContent = destination.name;
-  $("drive-traffic").textContent = trip.calculatedAt ? `trafic de ${clock(trip.calculatedAt)}` : "sans trafic";
+function emptyText(found) {
+  if (state.busy && !found) return state.busy;
+  if (!found) return "Choisis une destination pour voir les bornes du trajet.";
+  if (found.hidden.length) return "Toutes les bornes du trajet demandent un détour plus long.";
+  return "Aucune borne connue sur ce trajet. Pour l’instant, l’app ne connaît que la France.";
+}
 
-  $("drive-banner").hidden = state.problem === null;
-  if (state.problem === "offline") banner("Pas de réseau.", " La liste reste, les temps sont estimés.");
-  else if (state.problem === "session") banner("Session expirée.", " À l’arrêt, recharge la page pour te reconnecter.");
-  else if (state.problem) banner("Pas de nouveau calcul.", ` ${state.problem}`);
+function line(row, { order }) {
+  const item = make("li"), button = make("button", null, row.id === state.stop ? "picked" : "");
+  button.type = "button";
+  const planned = order.get(row.id);
+  const place = make("span"), name = make("strong", null, "name"), info = make("small", `${row.powerKw} kW · ${access(row)}`, "info");
+  if (planned) name.append(make("span", planned.number, "planned"));
+  name.append(title(row));
+  if (row.extraCharges) info.append(row.extraCharges === Infinity ? " · trop tôt" : ` · +${plural(row.extraCharges, "recharge", "recharges")}`);
+  const around = state.amenities.get(row.id) ?? {};
+  for (const symbol of new Set(AMENITIES.filter(([kind]) => around[kind]).map(([, name]) => name))) info.append(icon(symbol));
+  place.append(name, info);
+  const when = make("span"), what = make("span");
+  when.append(make("strong", tilde() + duration(row.seconds)), make("small", row.arrival !== null && row.arrival <= 1 ? "–" : arrivalText(row), row.low && row.arrival > 1 ? "low" : ""));
+  what.append(make("strong", row.price === null ? "?" : euros(row.price), row.price === null ? "unknown" : row.cheapest ? "cheap" : ""), make("small", kilometres(row.meters)));
+  button.append(place, when, what);
+  button.addEventListener("click", () => pick(row.id));
+  item.append(button);
+  return item;
+}
 
-  const rows = upcoming(trip, state.alongM, level?.percent ?? null, perHundred(), settings.alertPercent);
-  const tilde = approximate ? "~" : "";
-  $("stops").classList.toggle("approximate", approximate);
-  $("stops").replaceChildren(...rows.slice(0, 20).map((row) => {
-    const item = make("li", undefined, row.cheapest ? "cheapest" : "");
-    const head = make("div", undefined, "stop-head"), numbers = make("div", undefined, "numbers");
-    const detour = Math.round(row.detourSeconds / 60);
-    const access = row.onServiceArea ? "sur aire" : detour ? `+${detour} min` : "à la sortie";
-    head.append(make("strong", title(row)), make("span", `${row.powerKw} kW, ${access}`));
-    const arrival = row.arrival === null ? "?" : `${tilde || (level.estimated ? "~" : "")}${Math.max(0, Math.round(row.arrival))} %`;
-    const price = row.price === null ? "?" : euros(row.price);
-    const priceNote = row.price === null ? "prix inconnu"
-      : row.cheapest ? (row.extraFees ? "moins cher + frais" : "le moins cher") : row.extraFees ? "kWh + frais" : "le kWh";
-    numbers.append(
-      figure(tilde + duration(row.seconds), kilometres(row.meters)),
-      figure(arrival, row.low ? "trop juste" : "à l’arrivée", row.low ? "low" : ""),
-      figure(price, priceNote, "price"),
+function pick(id) {
+  state.stop = id;
+  draw();
+}
+
+/** An address any navigation app of the phone can open; a computer gets Google Maps. */
+function navigation(lat, lng, name) {
+  if (!/Android/i.test(navigator.userAgent)) return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
+  return `geo:0,0?q=${lat},${lng}(${encodeURIComponent(name)})`;
+}
+
+function drawSheet(found) {
+  $("sheet").hidden = !found;
+  if (!found) return;
+  const { trip } = state;
+  const row = [...found.reachable, ...found.later, ...found.hidden].find((r) => r.id === state.stop);
+  $("stop-sheet").hidden = !row;
+  $("trip-sheet").hidden = Boolean(row);
+  if (row) { drawStop(row, found); return; }
+  $("routes").replaceChildren(...trip.routes.map((r, index) => {
+    const { plan } = index === state.route ? found : view(index);
+    const button = make("button");
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(index === state.route));
+    r.total = totalTime(r, plan, index === state.route ? state.alongM : 0);
+    button.append(
+      make("small", r.name ? `Par ${r.name.replaceAll("/", " / ")}` : "Trajet gardé"),
+      make("strong", r.total + costText(plan)),
+      make("small", planText(plan), "detail"),
     );
-    item.append(head, numbers);
+    button.addEventListener("click", () => choose(index));
+    return button;
+  }));
+  const { lat, lng } = trip.destination;
+  $("leave").href = navigation(lat, lng, state.destination.name);
+  $("leave").hidden = state.driving;
+}
+
+/** Driving with today's traffic, detours and charging included. */
+function totalTime(r, plan, alongM) {
+  if (r.seconds === null) return kilometres(r.lengthM - alongM);
+  return duration(r.seconds - secondsAt(r.profile, alongM) + (plan?.seconds ?? 0));
+}
+
+/** A stop without a known price must not make the route look cheap. */
+function costText(plan) {
+  if (!plan?.stops.length || plan.unknownPrices === plan.stops.length) return "";
+  return ` · ${plan.unknownPrices ? "" : "~"}${Math.round(plan.cost)} €${plan.unknownPrices ? " + ?" : ""}`;
+}
+
+function planText(plan) {
+  if (!battery()) return "Indique ta batterie";
+  if (!plan) return "Pas assez de bornes connues";
+  if (!plan.stops.length) return "Sans recharge";
+  const charging = Math.round(plan.stops.reduce((sum, stop) => sum + stop.seconds, 0) / 60);
+  const unknown = plan.unknownPrices ? `, ${plan.unknownPrices} sans prix` : "";
+  return `${plural(plan.stops.length, "arrêt", "arrêts")}, ${charging} min${unknown}`;
+}
+
+function drawStop(row, { order }) {
+  $("stop-name").textContent = title(row);
+  $("stop-info").textContent = `${row.powerKw} kW · ${plural(row.points, "point", "points")} · ${access(row)}`;
+  $("stop-time").textContent = tilde() + duration(row.seconds);
+  $("stop-km").textContent = kilometres(row.meters);
+  const beyond = row.arrival !== null && row.arrival <= 1;
+  $("stop-arrival").textContent = beyond ? "–" : arrivalText(row);
+  $("stop-arrival").className = row.low ? "low" : "";
+  $("stop-arrival-note").textContent = beyond ? "hors d’atteinte" : row.low ? "trop juste" : "à l’arrivée";
+  $("stop-price").textContent = row.price === null ? "?" : euros(row.price);
+  $("stop-price").className = row.cheapest ? "cheap" : "";
+  $("stop-price-note").textContent = row.price === null ? "prix inconnu"
+    : (row.cheapest ? "le moins cher" : "le kWh") + (row.extraFees ? " + frais" : "");
+  const planned = order.get(row.id);
+  const from = planned?.number === 1 ? Math.round(row.arrival) : planned?.from; // the plan rounds down
+  $("stop-plan").hidden = !planned && !row.extraCharges;
+  if (planned) {
+    const cost = planned.cost === null ? "" : `, environ ${Math.round(planned.cost)} €`;
+    $("stop-plan").textContent = `Arrêt ${planned.number} conseillé : de ${from} à ${planned.to} %, ${Math.round(planned.seconds / 60)} min${cost}.`;
+  } else if (row.extraCharges) {
+    $("stop-plan").textContent = row.extraCharges === Infinity
+      ? "S’arrêter seulement ici ne suffit pas pour atteindre la borne suivante."
+      : `S’arrêter ici demande ${plural(row.extraCharges, "recharge", "recharges")} de plus sur le trajet.`;
+  }
+  const around = state.amenities.get(row.id);
+  $("stop-amenities").replaceChildren(...(around ? AMENITIES.filter(([kind]) => around[kind]) : []).map(([kind, symbol, label]) => {
+    const item = make("li");
+    item.append(icon(symbol), make("span", around[kind].length ? around[kind].join(", ") : label));
     return item;
   }));
-  $("drive-empty").hidden = rows.length > 0;
-  $("drive-empty").textContent = trip.stops.length ? "Plus de borne connue avant l’arrivée." : nothing(trip);
-  $("drive-hidden").textContent = trip.hidden ? `${trip.hidden} ${trip.hidden > 1 ? "bornes masquées" : "borne masquée"}, détour trop long` : "";
+  if (around && !$("stop-amenities").children.length) $("stop-amenities").append(make("li", "Rien de connu à moins de 300 m."));
+  const { lat, lng } = state.trip.destination;
+  $("stop-go").href = navigation(row.lat, row.lng, title(row));
+  $("stop-google").href = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&waypoints=${row.lat},${row.lng}&travelmode=driving`;
 }
 
-function title(row) {
-  return row.name.toLowerCase().includes(row.network.toLowerCase()) ? row.name : `${row.network}, ${row.name}`;
-}
-
-function figure(value, note, className) {
-  const box = make("div", undefined, className);
-  box.append(make("strong", value), make("span", note));
-  return box;
-}
-
-function banner(strong, text) {
-  $("drive-banner-text").replaceChildren(make("strong", strong), text);
+function choose(index) {
+  if (index !== state.route) {
+    state.route = index;
+    state.alongM = 0;
+    state.stop = null;
+    if (state.driving && state.position) state.alongM = project(route().drawn, [state.position.lat, state.position.lng]).alongM;
+    saveTrip();
+    measure();
+  }
+  draw();
 }
 
 function drawSettings() {
-  for (const field of document.querySelectorAll("[data-setting]")) {
-    for (const button of field.querySelectorAll("button")) {
-      button.setAttribute("aria-pressed", String(Number(button.dataset.value) === state.settings[field.dataset.setting]));
-    }
-  }
-  const { connected, seen } = state.car;
-  $("car-name").textContent = state.car.name || "Ta voiture";
-  $("car-badge").textContent = connected ? (seen ? "Connectée" : "En attente") : "Non connectée";
-  $("car-badge").classList.toggle("ok", Boolean(connected && seen));
-  $("car-text").textContent = connected
-    ? "La batterie est demandée à la marque toutes les 10 min, seulement quand l’app est ouverte. Tu peux toujours la corriger."
-    : "Saisis la batterie au départ et après chaque recharge. L’app la calcule ensuite avec les kilomètres.";
+  const { settings, car } = state, level = battery();
+  const press = (box, name, value) => {
+    for (const button of $(box).children) button.setAttribute("aria-pressed", String(button.dataset[name] === String(value)));
+  };
+  press("at-stop", "level", settings.atStop);
+  press("at-end", "level", settings.atEnd);
+  press("levels", "level", settings.chargeTo);
+  press("themes", "themeChoice", isLight() ? "light" : "dark");
+  $("car-name").textContent = car.name || "Ta voiture";
+  $("car-badge").textContent = car.connected ? (car.last ? "Connectée" : "En attente") : "Non connectée";
+  $("car-badge").classList.toggle("ok", Boolean(car.connected && car.last));
+  $("car-text").textContent = level
+    ? `${Math.round(level.percent)} %, ${level.source === "car" ? "lu" : "saisi"} ${age(level.ageMs)}` : "Batterie à saisir";
 }
 
-const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+// ---------------------------------------------------------------- map
+
+let map = null;
+let fitted = null; // what the map was last framed on
+const mapsKey = meta("maps-key").content;
+
+function mapMissing(text) {
+  $("map-missing").textContent = text;
+  $("map-missing").hidden = false;
+}
+
+async function startMap() {
+  if (!mapsKey) { mapMissing("La carte a besoin d’une clé Google. La liste marche sans."); return; }
+  try {
+    await loadGoogle(mapsKey);
+    map = new TripMap($("map"), { route: choose, stop: pick, empty: () => { if (state.stop) pick(null); } }, !isLight());
+    $("map-missing").hidden = true;
+    fitted = null;
+    if (state.position) map.drawMe(state.position);
+    draw();
+  } catch {
+    mapMissing("Carte indisponible sans réseau.");
+  }
+}
+window.addEventListener("map-refused", () => mapMissing("Google refuse la clé de la carte."));
+window.addEventListener("online", () => { if (!map) startMap(); refreshIfNeeded(); });
+
+function drawMap(found) {
+  if (!map || !found || !(wide.matches || state.settings.view === "map")) return;
+  const { trip } = state;
+  map.drawRoutes(trip.routes.map((r) => ({
+    points: r.line, name: r.name, label: r.total,
+  })), state.route);
+  map.drawEnds(state.driving ? null : route().line[0], [trip.destination.lat, trip.destination.lng]);
+  map.drawStops([...found.reachable, ...found.later].map((row) => {
+    const planned = found.order.get(row.id), price = row.price === null ? "?" : euros(row.price);
+    const kind = [planned ? "planned" : row.cheapest ? "" : "quiet", row.id === state.stop ? "picked" : ""].join(" ").trim();
+    return { id: row.id, lat: row.lat, lng: row.lng, kind, text: planned ? `${planned.number} · ${price}` : price, title: `${title(row)}, ${price}` };
+  }));
+  const frame = `${trip.id ?? "kept"}:${trip.destination.lat}`;
+  if (fitted !== frame && !(state.driving && fitted)) {
+    fitted = frame;
+    const top = wide.matches ? 40 : $("app").querySelector(".top").offsetHeight + 24, bottom = wide.matches ? 40 : $("sheet").offsetHeight + 24;
+    map.fit(trip.routes.flatMap((r) => r.line), { top, bottom, left: 40, right: 56 });
+  }
+}
+
+// ---------------------------------------------------------------- places
+
+let session = crypto.randomUUID();
+let typing = null;
+let asked = 0;
+let field = "destination"; // the one being filled: both share the list of places found
+const searchDialog = $("search-dialog");
+
+function openSearch() {
+  if (!searchDialog.open) searchDialog.showModal();
+  $("destination").focus();
+  $("destination").select();
+}
+$("search-open").addEventListener("click", openSearch);
+$("search-close").addEventListener("click", () => searchDialog.close());
+
+for (const name of ["destination", "origin"]) $(name).addEventListener("input", (event) => {
+  field = name;
+  clearTimeout(typing);
+  asked++;
+  const text = event.target.value.trim();
+  if (name === "origin" && !text) state.origin = null; // back to the current position
+  if (text.length < 3) { showPlaces([]); return; }
+  typing = setTimeout(() => search(text), 350);
+});
+
+$("search-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const first = $("places").querySelector("button");
+  if (first) first.click();
+  else if (state.destination && !$("origin").value.trim()) { searchDialog.close(); show("Calcul du trajet…"); }
+});
+
+function searchProblem(text) {
+  $("search-error").hidden = !text;
+  $("search-error").textContent = text || "";
+}
+
+async function search(text) {
+  const number = ++asked;
+  try {
+    const near = state.position ? { lat: state.position.lat, lng: state.position.lng } : null;
+    const { places } = await api("/api/places", { text, session, near });
+    if (number !== asked) return;
+    searchProblem(places.length ? null : "Aucun lieu trouvé.");
+    showPlaces(places);
+  } catch (error) {
+    if (number !== asked) return;
+    showPlaces([]);
+    searchProblem(explain(error));
+  }
+}
+
+function showPlaces(places) {
+  $("places-source").hidden = !places.length;
+  $("places").replaceChildren(...places.map((place) => {
+    const item = make("li"), button = make("button");
+    button.type = "button";
+    button.append(make("strong", place.name));
+    if (place.detail) button.append(make("small", place.detail));
+    button.addEventListener("click", () => take(place));
+    item.append(button);
+    return item;
+  }));
+}
+
+function take(place) {
+  state[field] = { id: place.id, name: place.name };
+  asked++;
+  session = crypto.randomUUID();
+  $(field).value = place.name;
+  showPlaces([]);
+  searchProblem(null);
+  if (!state.destination) { $("destination").focus(); return; }
+  searchDialog.close();
+  state.driving = false;
+  state.trip = null;
+  state.problem = null;
+  show("Calcul du trajet…");
+}
+
+async function readShared() {
+  if (!new URLSearchParams(location.search).has("shared")) return false;
+  history.replaceState(null, "", "/");
+  const cache = await caches.open("shared");
+  const text = sharedPlace(await (await cache.match("/shared-text"))?.text());
+  await cache.delete("/shared-text");
+  if (!text) return false;
+  openSearch();
+  $("destination").value = text;
+  search(text);
+  return true;
+}
+
+// ---------------------------------------------------------------- controls
+
+function set(name, value) {
+  state.settings[name] = value;
+  save("settings", state.settings);
+}
+
+function pressed(box, name, action) {
+  $(box).addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button) { action(button.dataset[name]); draw(); }
+  });
+}
+pressed("views", "view", (value) => set("view", value));
+pressed("sorts", "sort", (value) => set("sort", value));
+pressed("at-stop", "level", (value) => set("atStop", Number(value)));
+pressed("at-end", "level", (value) => set("atEnd", Number(value)));
+pressed("levels", "level", (value) => set("chargeTo", Number(value)));
+pressed("themes", "themeChoice", setTheme);
+$("max-detour").addEventListener("change", (event) => { set("maxDetourMin", Number(event.target.value)); draw(); });
+$("min-power").addEventListener("change", (event) => {
+  set("minPowerKw", Number(event.target.value));
+  if (state.trip) show("Nouvelles bornes…", { keepRoute: true });
+});
+$("stop-close").addEventListener("click", () => pick(null));
+$("leave").addEventListener("click", leave);
+$("stop-go").addEventListener("click", leave);
+$("stop-google").addEventListener("click", leave);
+$("settings-open").addEventListener("click", () => $("settings").showModal());
+$("settings-close").addEventListener("click", () => $("settings").close());
+wide.addEventListener("change", () => { fitted = null; draw(); });
+
+function isLight() { return document.documentElement.dataset.theme === "light"; }
+
+function setTheme(choice) {
+  if (choice === "light") document.documentElement.dataset.theme = "light"; else delete document.documentElement.dataset.theme;
+  const shared = meta("cookie-domain").content;
+  const domain = shared && location.hostname.endsWith(`.${shared}`) ? `; Domain=${shared}` : "";
+  const secure = location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `cc-theme=${choice}; Path=/; Max-Age=31536000; SameSite=Lax${domain}${secure}`;
+  barColor();
+  if (map) { map = null; $("map").replaceChildren(); startMap(); } // Google sets the colours once, at the start
+}
+
+function barColor() {
+  meta("theme-color").content = getComputedStyle(document.documentElement).getPropertyValue("--cc-bg").trim();
+}
+
+let lock = null;
+async function keepAwake() {
+  if (!state.driving || document.hidden || (lock && !lock.released)) return;
+  try { lock = await navigator.wakeLock?.request("screen"); } catch { /* low battery: the phone decides */ }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  keepAwake();
+  readBattery();
+  refreshIfNeeded();
+});
 
 // ---------------------------------------------------------------- start
 
-if (meta("mascots").content === "yes") {
-  for (const image of document.querySelectorAll("[data-mascot]")) {
-    image.src = `/theme/mascots/${image.dataset.mascot}.svg`;
-    image.hidden = false;
-  }
-}
-drawTheme();
+barColor();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-
+if (!mapsKey && !load("settings")?.view) state.settings.view = "list";
 const kept = restoreTrip();
-const recent = kept && Date.now() - load("trip").savedAt < 12 * 3600 * 1000;
 const shared = await readShared().catch(() => false);
-if (kept && !shared && history.state?.screen === "drive") go("drive", { push: false });
-else {
-  if (recent) {
-    $("resume").textContent = `Reprendre le trajet vers ${state.destination.name}`;
-    $("resume").hidden = false;
-    const { trip, line, destination } = state;
-    $("resume").addEventListener("click", () => {
-      if (!state.trip) Object.assign(state, { trip, line, destination, approximate: true, nextRefresh: 0 });
-      go("drive");
-    });
-  }
-  Object.assign(state, { trip: null, line: null, destination: null, approximate: false });
-  history.replaceState({ screen: "destination" }, ""); go("destination", { push: false });
+startMap();
+draw();
+if (kept && !shared) {
+  if (state.driving) { state.nextRefresh = 0; follow(); keepAwake(); } else show("Mise à jour…");
 }
 readBattery();
 setInterval(() => { if (!document.hidden) readBattery(); }, BATTERY_MS);
-setInterval(() => { if (state.screen === "drive" && !document.hidden) { drawDrive(); refreshIfNeeded(); } }, 15000);
+setInterval(() => { if (state.driving && !document.hidden) { draw(); refreshIfNeeded(); } }, 15000);

@@ -11,6 +11,7 @@ from chargeontheroad.sources.france import (
     network_name,
     parse_points,
     parse_tariffs,
+    place_name,
 )
 
 NOW = datetime(2027, 1, 4, tzinfo=UTC)
@@ -116,3 +117,23 @@ def test_merges_neighbouring_stations_of_the_same_network_only():
 )
 def test_network_names(brand, operator, name):
     assert network_name(brand, operator) == name
+
+
+def test_a_brand_that_is_the_name_of_the_station_gives_way_to_the_operator():
+    assert network_name("Le Village", "Réseau Local", "Le Village") == "Réseau Local"
+    assert network_name("AVIA", "Travaux SA", "AVIA VOLT - LE BOURG") == "Avia Volt"
+
+
+@pytest.mark.parametrize(
+    ("station", "network", "name"),
+    [
+        ("IONITY GmbH IONITY BRUMATH", "Ionity", "Brumath"),
+        ("EVzen - Sainte-Croix, Ste Croix", "EVzen", "Sainte-Croix, Ste Croix"),
+        ("RELAIS DU BOIS", "TotalEnergies", "Relais DU Bois"),
+        ("Electraville", "Electra", "Electraville"),
+        ("Tesla", "Tesla", "Tesla"),
+        ("Réseau/83989879-7b90", "Réseau", "Réseau"),
+    ],
+)
+def test_place_names(station, network, name):
+    assert place_name(station, network) == name

@@ -16,6 +16,7 @@ from .store import Store
 log = logging.getLogger(__name__)
 
 RETRY = timedelta(hours=1)
+READING = 2  # raise it when the files are read differently: the data is then read again at the next start
 AGENT = "charge-on-the-road (+https://github.com/Cocollet/charge-on-the-road)"
 
 
@@ -41,10 +42,13 @@ class Updater:
         ]
         done = True
         for name, max_age, job in jobs:
-            updated = self._store.updated_at(name)
-            if updated and now - updated < max_age:
+            updated, reading = self._store.updated_at(name), f"{name}, reading {READING}"
+            if updated and now - updated < max_age and self._store.updated_at(reading):
                 continue
-            done = self._try(name, job) and done
+            if self._try(name, job):
+                self._store.touch(reading)
+            else:
+                done = False
         if self._settings.theme_url:
             done = self._try("theme", self._theme) and done
         return done

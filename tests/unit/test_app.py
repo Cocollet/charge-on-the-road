@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from chargeontheroad import theme, vehicle, weather
 from chargeontheroad.app import create_app
 from chargeontheroad.config import Settings
+from chargeontheroad.sources import amenities
 from chargeontheroad.sources.france import Group, Site
 from chargeontheroad.sources.service_areas import parse
 from chargeontheroad.store import Store
@@ -56,9 +57,12 @@ class Outside:
                     "polyline": {"encodedPolyline": encode([(46.0, 5.0), (47.0, 5.0), (48.0, 5.0)])},
                     "legs": [{"steps": [step, step]}],
                 }
-                return httpx.Response(200, json={"routes": [route]})
+                other = {**route, "duration": "9000s", "description": "A2"}
+                return httpx.Response(200, json={"routes": [{**route, "description": "A1"}, other]})
             stops = body["intermediates"]
-            wrong_side = stops and round(stops[0]["location"]["latLng"]["longitude"], 3) == 5.004
+            lng = round(stops[0]["location"]["latLng"]["longitude"], 3) if stops else None
+            # 5.0015 is placed on the other carriageway unless the request asks for a place to stop
+            wrong_side = lng == 5.004 or (lng == 5.002 and "vehicleStopover" not in stops[0])
             return httpx.Response(
                 200, json={"routes": [{"duration": f"{400 + 90 * len(stops) + 1500 * bool(wrong_side)}s"}]}
             )
@@ -117,18 +121,38 @@ def plan(client, **changes):
     return client.post("/api/trip", json={"origin": ORIGIN, "destination": {"placeId": "abc"}, **changes})
 
 
-def test_lists_the_chargers_of_the_route_in_order(client):
+def measured(client, index=0, **changes):
+    trip = plan(client, **changes).json()
+    return client.post(f"/api/trip/{trip['id']}/{index}").json()["stops"]
+
+
+def test_shows_the_routes_and_their_chargers_at_once(client, outside):
     answer = plan(client).json()
 
-    assert [s["id"] for s in answer["stops"]] == ["early", "late"]
-    assert answer["hidden"] == 1
-    early, late = answer["stops"]
+    assert [(r["name"], r["seconds"]) for r in answer["routes"]] == [("A1", 7600), ("A2", 9000)]
+    assert [s["id"] for s in answer["routes"][0]["stops"]] == ["early", "wrong-side", "late"]
+    assert not any(s["measured"] for s in answer["routes"][0]["stops"])
+    assert outside.count("routes.googleapis.com") == 1
+    assert answer["destination"] == {"lat": 48.0, "lng": 5.0}
+    assert answer["consumption"] == 23
+
+
+def test_measures_the_detours_of_one_route(client):
+    early, wrong, late = measured(client)
+
     assert (early["price"], early["powerKw"], early["points"]) == (0.55, 300, 4)
     assert (late["price"], late["onServiceArea"], late["detourSeconds"]) == (0.49, True, 90)
     assert early["alongM"] == pytest.approx(44478, abs=50)
-    assert early["seconds"] == pytest.approx(0.2 * 7600 + 45, abs=5)
-    assert answer["destination"] == {"lat": 48.0, "lng": 5.0}
-    assert answer["consumption"] == 23
+    assert wrong["detourSeconds"] == 1590 and wrong["measured"]
+
+
+def test_a_charger_placed_on_the_other_carriageway_is_measured_again(client):
+    assert measured(client)[0]["detourSeconds"] == 90
+
+
+def test_a_forgotten_trip_is_asked_again(client):
+    assert client.post("/api/trip/unknown/0").status_code == 404
+    assert client.post(f"/api/trip/{plan(client).json()['id']}/7").status_code == 404
 
 
 def test_the_trip_can_start_from_a_place(client, outside):
@@ -140,17 +164,18 @@ def test_the_trip_can_start_from_a_place(client, outside):
     assert plan(client, origin={}).json() == {"error": "Départ manquant."}
 
 
-def test_settings_change_the_list(client):
-    assert [s["id"] for s in plan(client, maxDetourMin=30).json()["stops"]] == ["early", "wrong-side", "late"]
-    assert "slow" in [s["id"] for s in plan(client, minPowerKw=50).json()["stops"]]
+def test_the_least_power_changes_the_list(client):
+    assert "slow" in [s["id"] for s in plan(client, minPowerKw=50).json()["routes"][0]["stops"]]
 
 
 def test_detours_are_measured_once_per_trip(client, outside):
-    plan(client)
+    measured(client)
     first = outside.count("routes.googleapis.com")
-    plan(client)
+    again = plan(client).json()
 
-    assert outside.count("routes.googleapis.com") == first + 1
+    assert all(s["measured"] for s in again["routes"][0]["stops"])
+    measured(client)
+    assert outside.count("routes.googleapis.com") == first + 2
 
 
 def test_stops_asking_google_at_the_monthly_ceiling(tmp_path, outside):
@@ -242,6 +267,18 @@ def test_the_page_is_self_contained(client):
     assert 'data-theme="light"' in client.get("/").text
 
 
+def test_the_map_opens_the_page_to_google_only(tmp_path, outside):
+    settings = Settings(data_dir=tmp_path, maps_key="browser-key")
+    with TestClient(create_app(settings, httpx.MockTransport(outside))) as client:
+        page = client.get("/")
+
+    policy = page.headers["Content-Security-Policy"]
+    nonce = page.text.split('nonce="')[1].split('"')[0]
+    assert f"'nonce-{nonce}'" in policy and "NONCE" not in policy
+    assert page.headers["Referrer-Policy"] == "origin"  # what the key is restricted to
+    assert 'content="browser-key"' in page.text
+
+
 def test_every_file_kept_offline_exists(client):
     script = client.get("/sw.js").text
     shell = script.split("const SHELL = [")[1].split("]")[0]
@@ -293,6 +330,20 @@ def test_a_bad_theme_leaves_the_previous_one(tmp_path, bad):
         )
 
     assert (tmp_path / "theme" / "tokens.css").read_text() == "before"
+
+
+def test_what_there_is_around_a_charger():
+    here = Site("a", "A", "N", 46.0, 5.0, [])
+    elements = [
+        {"type": "node", "lat": 46.001, "lon": 5.0, "tags": {"amenity": "fast_food", "brand": "Le Snack"}},
+        {"type": "way", "center": {"lat": 46.0, "lon": 5.001}, "tags": {"amenity": "toilets"}},
+        {"type": "node", "lat": 46.0, "lon": 5.0, "tags": {"amenity": "toilets", "access": "private"}},
+        {"type": "node", "lat": 46.02, "lon": 5.0, "tags": {"tourism": "hotel", "name": "Too far"}},
+    ]
+    assert amenities.parse({"elements": elements}, [here]) == {"a": {"food": ["Le Snack"], "toilets": []}}
+    assert "around:300,46.00000,5.00000" in amenities.query([here])
+    with pytest.raises(ValueError, match="incomplete"):
+        amenities.parse({"remark": "runtime error: timed out", "elements": []}, [here])
 
 
 def test_service_areas(tmp_path):

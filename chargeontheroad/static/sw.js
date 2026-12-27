@@ -3,10 +3,11 @@ const CACHE = "shell-__VERSION__";
 const SHARED = "/shared-text";
 const SHELL = [
   "/", "/manifest.webmanifest", "/static/tokens.css", "/static/app.css", "/static/app.js", "/static/engine.js",
+  "/static/map.js",
   "/static/icon.svg", "/static/fonts/inter-latin-400-normal.woff2", "/static/fonts/inter-latin-500-normal.woff2",
   "/static/fonts/inter-latin-600-normal.woff2", "/static/fonts/lora-latin-600-normal.woff2",
 ];
-const THEME = ["/theme/tokens.css", "/theme/logo/favicon.svg", "/theme/mascots/hello.svg", "/theme/mascots/slow.svg"];
+const THEME = ["/theme/tokens.css", "/theme/logo/favicon.svg"];
 
 // A login page answers with a redirect: never keep it in place of the real file
 const usable = (response) => response.ok && !response.redirected && response.type === "basic";

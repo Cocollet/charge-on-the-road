@@ -37,6 +37,7 @@ class Route:
     seconds: float  # with traffic
     profile: list[tuple[float, float]]  # metres from the start, seconds from the start with traffic
     destination: Point
+    name: str = ""  # the main roads, as Google names the route
 
     def seconds_at(self, along_m: float) -> float:
         previous = self.profile[0]
@@ -64,8 +65,9 @@ class Google:
         self._max_traffic = max_traffic
         self._max_basic = max_basic
 
-    async def route(self, origin: dict, destination: dict, heading: int | None = None) -> Route:
-        """Fastest route with traffic. Both ends: {"placeId": …} or {"lat": …, "lng": …}."""
+    async def routes(self, origin: dict, destination: dict, heading: int | None = None) -> list[Route]:
+        """Up to three routes with traffic, the one Google prefers first.
+        Both ends: {"placeId": …} or {"lat": …, "lng": …}."""
         start = _end(origin)
         if heading is not None and "location" in start:
             start["location"]["heading"] = heading
@@ -74,30 +76,41 @@ class Google:
             "destination": _end(destination),
             "travelMode": "DRIVE",
             "routingPreference": "TRAFFIC_AWARE",
+            "computeAlternativeRoutes": True,
             "languageCode": "fr",
         }
         fields = (
-            "routes.duration,routes.staticDuration,routes.polyline.encodedPolyline,"
+            "routes.duration,routes.description,routes.polyline.encodedPolyline,"
             "routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration"
         )
         data = await self._post(ROUTES_URL, body, fields, "traffic", self._max_traffic)
-        routes = data.get("routes")
-        if not routes or not routes[0].get("polyline"):
+        routes = [r for r in data.get("routes") or [] if (r.get("polyline") or {}).get("encodedPolyline")]
+        if not routes:
             raise GoogleError("Aucun itinéraire trouvé vers cette destination.")
-        return parse_route(routes[0])
+        return [parse_route(r) for r in routes]
 
-    async def seconds_via(self, start: Point, stop: Point | None, end: Point) -> float | None:
-        """Driving time start → end, through the stop if any, without traffic; None if there is no route."""
+    async def seconds_via(
+        self, start: Point, stop: Point | None, end: Point, stopover: bool = False
+    ) -> float | None:
+        """Driving time start → end, through the stop if any, without traffic; None if there is no route.
+        `stopover` places the stop on a road where a car can stop, never on the motorway itself."""
+        waypoint = _waypoint(stop) if stop else None
+        if waypoint and stopover:
+            waypoint["vehicleStopover"] = True
         body = {
             "origin": _waypoint(start),
             "destination": _waypoint(end),
-            "intermediates": [_waypoint(stop)] if stop else [],
+            "intermediates": [waypoint] if waypoint else [],
             "travelMode": "DRIVE",
             "routingPreference": "TRAFFIC_UNAWARE",
         }
-        data = await self._post(ROUTES_URL, body, "routes.duration", "basic", self._max_basic)
+        data = await self._post(ROUTES_URL, body, "routes.duration", *self._tier(stopover))
         routes = data.get("routes")
         return _seconds(routes[0].get("duration")) if routes else None
+
+    def _tier(self, advanced: bool) -> tuple[str, int]:
+        """Options of a waypoint may be billed as an advanced request: counted as such, to be safe."""
+        return ("traffic", self._max_traffic) if advanced else ("basic", self._max_basic)
 
     async def places(self, text: str, near: Point | None, session: str) -> list[Place]:
         body: dict = {"input": text, "languageCode": "fr", "sessionToken": session}
@@ -165,7 +178,7 @@ def parse_route(data: dict) -> Route:
             profile.append((done_m / metres * line.length_m, done_s / static * seconds))
     else:
         profile.append((line.length_m, seconds))
-    return Route(line, seconds, profile, line.points[-1])
+    return Route(line, seconds, profile, line.points[-1], str(data.get("description") or "")[:60])
 
 
 def _end(place: dict) -> dict:

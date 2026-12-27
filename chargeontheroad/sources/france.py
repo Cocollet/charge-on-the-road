@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import logging
+import re
 import sys
 import unicodedata
 from collections import Counter, defaultdict
@@ -33,6 +34,8 @@ NETWORKS = (
     "TotalEnergies", "Tesla", "Ionity", "Electra", "Fastned", "Freshmile", "Powerdot", "Engie Vianeo",
     "Izivia", "Allego", "Atlante", "Driveco", "bp pulse", "Avia Volt", "Carrefour", "Lidl", "Leclerc",
     "Shell Recharge", "Zunder", "Kallista", "Mobilize", "Bump", "Stations-e", "Chargepoint", "IECharge",
+    "EVzen", "e-Vadea", "Milence", "Dream Energy", "Plenitude", "Sowatt", "Qovoltis", "Plug Inn", "R3",
+    "Greenspot", "e-Totem", "Zetra", "Yusco",
 )  # fmt: skip
 
 
@@ -123,8 +126,9 @@ def parse_points(rows: Iterable[dict], tariffs: Tariffs) -> list[Site]:
         if not (-90 <= lat <= 90 and -180 <= lng <= 180) or (lat == 0 and lng == 0):
             continue
         site_id = (row.get("id_station_itinerance") or "").strip() or point_id
-        network = network_name(row.get("nom_enseigne"), row.get("nom_operateur"))
-        sites.setdefault(site_id, Site(site_id, _clean(row.get("nom_station")) or network, network, lat, lng))
+        station = _clean(row.get("nom_station"))
+        network = network_name(row.get("nom_enseigne"), row.get("nom_operateur"), station)
+        sites.setdefault(site_id, Site(site_id, place_name(station, network), network, lat, lng))
         tariff_id = tariffs.by_point.get(point_id)
         text_price = None
         if tariff_id is None:
@@ -172,14 +176,36 @@ def merge_sites(sites: list[Site]) -> list[Site]:
     return merged
 
 
-def network_name(brand: str | None, operator: str | None) -> str:
-    """Operators write « Electra Lyon Est » or « IONITY GMBH »: keep the network alone."""
-    for value in (_clean(brand), _clean(operator)):
-        if not value or not any(c.isalpha() for c in value):
-            continue
+def network_name(brand: str | None, operator: str | None, station: str = "") -> str:
+    """Operators write « Electra Lyon Est » or « IONITY GMBH »: keep the network alone. A few put the
+    name of the station as the brand: the operator is then the better answer."""
+    values = [v for v in (_clean(brand), _clean(operator)) if any(c.isalpha() for c in v)]
+    for value in values:
         key = _key(value)
-        return next((n for n in NETWORKS if key.startswith(_key(n))), value)
-    return "Réseau inconnu"
+        words = {_key(w) for w in re.split(r"[\s,|/-]+", value)}
+        for network in NETWORKS:
+            known = _key(network)
+            # A short name such as « R3 » must be a word of its own
+            if known in words or (len(known) > 3 and key.startswith(known)):
+                return network
+    station_key = _key(station)
+    for network in NETWORKS:
+        if len(_key(network)) > 3 and station_key.startswith(_key(network)):
+            return network
+    if len(values) == 2 and _key(values[0]) == _key(station):
+        values.reverse()
+    return values[0].split("|")[0].strip() if values else "Réseau inconnu"
+
+
+def place_name(station: str, network: str) -> str:
+    """« IONITY GmbH IONITY BRUMATH » -> « Brumath »: the network is shown next to it."""
+    name = station.split("/")[0] if re.search(r"/[0-9a-f-]{8,}$", station) else station
+    lead = re.compile(
+        rf"^(?:{re.escape(network)}|gmbh|sas|france|charging)(?![^\W_])[\s,:|–-]*", re.IGNORECASE
+    )
+    while (shorter := lead.sub("", name, count=1)) != name:
+        name = shorter
+    return re.sub(r"[^\W\d_]{4,}", lambda m: m[0].capitalize() if m[0].isupper() else m[0], name) or network
 
 
 def coverage(sites: list[Site]) -> dict[str, Counter]:

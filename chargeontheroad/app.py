@@ -6,6 +6,7 @@ import hashlib
 import html
 import json
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,9 +26,10 @@ from pydantic import BaseModel, Field
 
 from . import demo, trip, weather
 from .config import Settings
-from .google import Google, GoogleError
+from .google import Google, GoogleError, Route
+from .sources.amenities import Amenities
 from .store import Store
-from .updates import Updater
+from .updates import AGENT, Updater
 from .vehicle import Skoda, Vehicle
 
 STATIC = Path(__file__).parent / "static"
@@ -42,6 +44,17 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Permissions-Policy": "geolocation=(self), screen-wake-lock=(self)",
 }
+
+# With the map: Google's own recommendation for a page that shows Google Maps
+MAP_POLICY = (
+    "default-src 'none'; script-src 'self' 'nonce-NONCE' 'strict-dynamic' 'unsafe-eval' blob:; "
+    "style-src 'self' 'nonce-NONCE' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' https://*.googleapis.com https://*.gstatic.com https://*.google.com "
+    "https://*.googleusercontent.com data:; "
+    "connect-src 'self' https://*.googleapis.com https://*.google.com https://*.gstatic.com data: blob:; "
+    "manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'self'; "
+    "frame-ancestors 'none'"
+)
 
 
 class Position(BaseModel):
@@ -60,7 +73,10 @@ class TripRequest(BaseModel):
     heading: int | None = Field(default=None, ge=0, le=360)
     destination: Place
     minPowerKw: float = Field(default=150, ge=50, le=400)
-    maxDetourMin: float = Field(default=5, ge=0, le=30)
+
+
+class AmenitiesRequest(BaseModel):
+    ids: list[str] = Field(max_length=80)
 
 
 class PlacesRequest(BaseModel):
@@ -84,7 +100,10 @@ def create_app(
     vehicle: Vehicle | None = None
     if settings.skoda_key and settings.skoda_vin:
         vehicle = Skoda(client, settings.skoda_key, settings.skoda_vin)
-    detours = trip.DetourCache()
+    detours, trips = trip.DetourCache(), trip.Trips()
+    amenities = Amenities(client, AGENT)
+    if settings.demo:
+        demo.fill(store)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -118,7 +137,13 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     async def page(request: Request) -> HTMLResponse:
-        return HTMLResponse(render_page(settings, request.cookies.get("cc-theme") == "light"))
+        nonce = secrets.token_urlsafe(16)
+        page = render_page(settings, request.cookies.get("cc-theme") == "light", nonce)
+        if not settings.maps_key:
+            return HTMLResponse(page)
+        # Google limits the key of the map to this address, which the browser then has to tell
+        headers = {"Content-Security-Policy": MAP_POLICY.replace("NONCE", nonce), "Referrer-Policy": "origin"}
+        return HTMLResponse(page, headers=headers)
 
     @app.get("/manifest.webmanifest")
     async def manifest() -> Response:
@@ -184,8 +209,7 @@ def create_app(
 
     @app.post("/api/trip")
     async def plan(query: TripRequest) -> dict:
-        if settings.demo:
-            return demo.trip_answer(query.minPowerKw, query.maxDetourMin)
+        """The possible routes and their chargers. A detour not measured yet is an estimate."""
         for place, missing in (
             (query.origin, "Départ manquant."),
             (query.destination, "Destination manquante."),
@@ -193,50 +217,74 @@ def create_app(
             if not place.placeId and (place.lat is None or place.lng is None):
                 return JSONResponse({"error": missing}, status_code=422)
         now = datetime.now(UTC)
-        heading = query.heading % 360 if query.heading is not None else None
-        route = await google.route(
-            query.origin.model_dump(exclude_none=True),
-            query.destination.model_dump(exclude_none=True),
-            heading,
-        )
-        stops, hidden = await trip.find_stops(
-            route, store, google, detours, now, query.minPowerKw, query.maxDetourMin
-        )
-        celsius = await weather.temperature(client, *route.line.points[0])
-        return trip_answer(route, stops, hidden, now, weather.consumption(celsius))
+        if settings.demo:
+            routes = demo.routes()
+        else:
+            heading = query.heading % 360 if query.heading is not None else None
+            routes = await google.routes(
+                query.origin.model_dump(exclude_none=True),
+                query.destination.model_dump(exclude_none=True),
+                heading,
+            )
+        planned = trip.prepare(routes, store, query.minPowerKw, now)
+        celsius = 5.0 if settings.demo else await weather.temperature(client, *routes[0].line.points[0])
+        return {
+            "id": trips.add(planned),
+            "calculatedAt": now.isoformat(),
+            "destination": dict(zip(("lat", "lng"), routes[0].destination, strict=True)),
+            "consumption": weather.consumption(celsius),
+            "routes": [
+                route_answer(route, trip.stops(planned, i, store, detours)) for i, route in enumerate(routes)
+            ],
+        }
+
+    @app.post("/api/trip/{trip_id}/{index}")
+    async def route_detours(trip_id: str, index: int) -> dict:
+        planned = trips.get(trip_id, index)
+        if planned is None:
+            return JSONResponse({"error": "Trajet à recalculer."}, status_code=404)
+        await trip.measure_detours(planned, index, demo if settings.demo else google, detours)
+        return {"stops": [stop_answer(s) for s in trip.stops(planned, index, store, detours)]}
+
+    @app.post("/api/trip/{trip_id}/{index}/amenities")
+    async def route_amenities(trip_id: str, index: int, query: AmenitiesRequest) -> dict:
+        planned = trips.get(trip_id, index)
+        if planned is None:
+            return JSONResponse({"error": "Trajet à recalculer."}, status_code=404)
+        wanted = set(query.ids)
+        sites = [c.site for c in planned.candidates[index] if c.site.id in wanted]
+        return {"amenities": demo.amenities(sites) if settings.demo else await amenities.around(sites)}
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
 
 
-def trip_answer(route, stops: list[trip.Stop], hidden: int, now: datetime, consumption: float) -> dict:
+def route_answer(route: Route, stops: list[trip.Stop]) -> dict:
     return {
-        "calculatedAt": now.isoformat(),
+        "name": route.name,
         "lengthM": round(route.line.length_m),
         "seconds": round(route.seconds),
-        "destination": {"lat": route.destination[0], "lng": route.destination[1]},
         "line": [[round(lat, 5), round(lng, 5)] for lat, lng in route.line.simplified(LINE_TOLERANCE_M)],
         "profile": [[round(m), round(s)] for m, s in route.profile],
-        "consumption": consumption,
-        "hidden": hidden,
-        "stops": [
-            {
-                "id": s.id,
-                "name": s.name,
-                "network": s.network,
-                "lat": s.lat,
-                "lng": s.lng,
-                "alongM": round(s.along_m),
-                "seconds": round(s.seconds),
-                "detourSeconds": round(s.detour_seconds),
-                "powerKw": round(s.power_kw),
-                "points": s.points,
-                "onServiceArea": s.on_service_area,
-                "price": s.price.per_kwh if s.price else None,
-                "extraFees": bool(s.price and s.price.extra_fees),
-            }
-            for s in stops
-        ],
+        "stops": [stop_answer(s) for s in stops],
+    }
+
+
+def stop_answer(s: trip.Stop) -> dict:
+    return {
+        "id": s.id,
+        "name": s.name,
+        "network": s.network,
+        "lat": s.lat,
+        "lng": s.lng,
+        "alongM": round(s.along_m),
+        "detourSeconds": round(s.detour_seconds),
+        "measured": s.measured,
+        "powerKw": round(s.power_kw),
+        "points": s.points,
+        "onServiceArea": s.on_service_area,
+        "price": s.price.per_kwh if s.price else None,
+        "extraFees": bool(s.price and s.price.extra_fees),
     }
 
 
@@ -244,7 +292,7 @@ def has_theme(settings: Settings) -> bool:
     return (settings.data_dir / "theme" / "tokens.css").is_file()
 
 
-def render_page(settings: Settings, light: bool) -> str:
+def render_page(settings: Settings, light: bool, nonce: str) -> str:
     page = (STATIC / "index.html").read_text()
     themed = has_theme(settings)
     values = {
@@ -252,7 +300,8 @@ def render_page(settings: Settings, light: bool) -> str:
         "THEME_STYLES": '<link rel="stylesheet" href="/theme/tokens.css">' if themed else "",
         "ICON": "/theme/logo/favicon.svg" if themed else "/static/icon.svg",
         "COOKIE_DOMAIN": settings.cookie_domain,
-        "MASCOTS": "yes" if themed and (settings.data_dir / "theme" / "mascots").is_dir() else "no",
+        "MAPS_KEY": settings.maps_key,
+        "NONCE": nonce,
     }
     for name, value in values.items():
         page = page.replace("{{" + name + "}}", value if value.startswith((" ", "<")) else html.escape(value))

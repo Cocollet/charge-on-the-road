@@ -116,6 +116,10 @@ class Store:
             db.execute("INSERT OR REPLACE INTO usage VALUES (?, ?, ?)", (month, kind, count + 1))
             return True
 
+    def touch(self, source: str) -> None:
+        with closing(self._connect()) as db, db:
+            self._touch(db, source)
+
     @staticmethod
     def _touch(db: sqlite3.Connection, source: str) -> None:
         db.execute("INSERT OR REPLACE INTO updates VALUES (?, ?)", (source, datetime.now(UTC).isoformat()))

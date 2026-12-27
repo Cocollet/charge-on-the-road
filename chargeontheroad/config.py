@@ -11,6 +11,7 @@ from pathlib import Path
 class Settings:
     data_dir: Path = Path("data")
     google_key: str = field(default="", repr=False)
+    maps_key: str = ""  # shown to the browser: restrict it to the address of the app and to the map
     skoda_key: str = field(default="", repr=False)
     skoda_vin: str = field(default="", repr=False)
     theme_url: str = ""  # a published theme: manifest.json with its files (tokens.css, logo/, mascots/)
@@ -27,6 +28,7 @@ class Settings:
         return cls(
             data_dir=Path(env("COTR_DATA_DIR", "data")),
             google_key=env("GOOGLE_API_KEY", ""),
+            maps_key=env("GOOGLE_MAPS_BROWSER_KEY", ""),
             skoda_key=env("SKODA_API_KEY", ""),
             skoda_vin=env("SKODA_VIN", ""),
             theme_url=env("COTR_THEME_URL", "").rstrip("/"),

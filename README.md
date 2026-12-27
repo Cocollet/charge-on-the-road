@@ -6,7 +6,9 @@ left on arrival, price per kWh. A web app for one phone, to look at while Waze o
 - **On the route, not around you.** Chargers on the other side of the motorway or behind a long detour are left out.
 - **The price is shown when it is public**, and says "unknown" otherwise. It is never guessed.
 - **It keeps working without a network**: the list, the distances and the battery estimate stay on the phone.
+- **As few charges as possible, then the best price.** A cheap charger that would cost one more stop says so.
 - **Nothing about your trips is stored on the server.** Route and position live in its memory only.
+  Google gets the route; OpenStreetMap's public server gets the position of the chargers along it.
 
 The interface is in French. First version: France only, because its price data is open. See the
 [milestones](../../milestones) for what comes next.
@@ -17,7 +19,7 @@ The interface is in French. First version: France only, because its price data i
 |---|---|---|
 | Chargers in France | [Consolidated IRVE file](https://transport.data.gouv.fr/), transport.data.gouv.fr | Licence Ouverte 2.0 |
 | Prices in France | [QualiCharge tariffs](https://www.data.gouv.fr/), data.gouv.fr | Licence Ouverte 2.0 |
-| Motorway service areas | [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors | ODbL |
+| Motorway service areas, food, toilets and shops nearby | [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors | ODbL |
 | Temperature | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0 |
 | Route, traffic, detours, place search | Google Maps Platform, with your own key | Google terms |
 | Battery level (optional) | Škoda public API, with your own key | Škoda terms |
@@ -51,6 +53,9 @@ systemctl restart charge-on-the-road
 reaches it uses your Google quota and sees your battery level. `/health` can stay open for monitoring.
 Browsers only give the position over HTTPS.
 
+The map needs a second Google key, `GOOGLE_MAPS_BROWSER_KEY`. The browser can read it: restrict it to
+Maps JavaScript API and to the address of your app. Without it, the app shows the list only.
+
 The app counts its Google requests and stops below the free monthly allowance. Set a quota in the
 Google Cloud console too: that is the only real limit.
 
@@ -62,7 +67,8 @@ Google Cloud console too: that is the only real limit.
 | `chargeontheroad/trip.py` | from a route to the chargers worth showing |
 | `chargeontheroad/tariffs.py` | price of a tariff at a given time |
 | `chargeontheroad/google.py`, `vehicle.py`, `weather.py` | outside services |
-| `chargeontheroad/static/engine.js` | position, time and battery, computed on the phone |
+| `chargeontheroad/static/engine.js` | position, time, battery and charging plan, computed on the phone |
+| `chargeontheroad/static/map.js` | the map |
 | `chargeontheroad/static/app.js` | the screens |
 
 ```sh

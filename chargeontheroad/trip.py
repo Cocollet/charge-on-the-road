@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -16,12 +17,30 @@ from .store import Store
 from .tariffs import Price, price_at
 
 CORRIDOR_M = 2500  # further from the route, a stop costs more than a few minutes
-APPROACH_M = 5000  # the detour is measured between 5 km before and 5 km after the charger
+SEGMENT_M = 5000  # detours are measured between fixed points of the route, shared by neighbouring chargers
+MARGIN_M = 3000  # least distance between those points and the charger
 CACHE_SECONDS = 6 * 3600
 PARALLEL_REQUESTS = 20
-MAX_NEW_DETOURS = 150  # per calculation, nearest first; the rest comes with the next one
+MAX_NEW_DETOURS = 150  # per calculation, nearest first; the rest keeps its estimate
+SUSPECT_S = 240  # a charger along the motorway should not cost more: measured a second time
+BESIDE_M = 300
 AREA_NAME = re.compile(r"\baire\s+(d[eu']|des|sur|autoroute)|\bairede", re.IGNORECASE)
 PARIS = ZoneInfo("Europe/Paris")
+KEPT_TRIPS = 20
+
+
+@dataclass(frozen=True)
+class Candidate:
+    source: str
+    site: Site
+    along_m: float
+    offset_m: float
+    on_service_area: bool
+
+    @property
+    def estimate_s(self) -> float:
+        """Before the detour is measured: slowing down, then there and back at town speed."""
+        return 60.0 if self.on_service_area else 90 + 2 * self.offset_m / 11
 
 
 @dataclass
@@ -32,12 +51,22 @@ class Stop:
     lat: float
     lng: float
     along_m: float
-    seconds: float
     detour_seconds: float
+    measured: bool
     power_kw: float
     points: int
     on_service_area: bool
     price: Price | None
+
+
+@dataclass
+class Planned:
+    """A trip being looked at: its routes, and the chargers along each of them."""
+
+    routes: list[Route]
+    candidates: list[list[Candidate]]
+    min_power_kw: float
+    now: datetime
 
 
 class DetourCache:
@@ -57,49 +86,56 @@ class DetourCache:
         self._values[key] = (now + CACHE_SECONDS, seconds)
 
 
-async def find_stops(
-    route: Route,
-    store: Store,
-    google: Google,
-    cache: DetourCache,
-    now: datetime,
-    min_power_kw: float,
-    max_detour_min: float,
-) -> tuple[list[Stop], int]:
-    """Stops in the order they are met, and how many were left out because of their detour."""
-    candidates = near_route(route, store, min_power_kw)
-    detours = await _detours(route, candidates, google, cache)
-    stops, hidden = [], 0
-    for source, site, along_m in candidates:
-        detour = detours.get(site.id)
-        if detour is None:
-            continue
-        if detour > max_detour_min * 60:
-            hidden += 1
-            continue
-        seconds = route.seconds_at(along_m) + detour / 2
-        groups = [g for g in site.groups if g.power_kw >= min_power_kw]
-        stops.append(
+class Trips:
+    """The last trips, in memory only: long enough to ask for the detours of another route."""
+
+    def __init__(self) -> None:
+        self._trips: dict[str, Planned] = {}
+
+    def add(self, planned: Planned) -> str:
+        while len(self._trips) >= KEPT_TRIPS:
+            del self._trips[next(iter(self._trips))]
+        trip_id = uuid.uuid4().hex
+        self._trips[trip_id] = planned
+        return trip_id
+
+    def get(self, trip_id: str, index: int) -> Planned | None:
+        planned = self._trips.get(trip_id)
+        return planned if planned and 0 <= index < len(planned.routes) else None
+
+
+def prepare(routes: list[Route], store: Store, min_power_kw: float, now: datetime) -> Planned:
+    return Planned(routes, [near_route(r, store, min_power_kw) for r in routes], min_power_kw, now)
+
+
+def stops(planned: Planned, index: int, store: Store, cache: DetourCache) -> list[Stop]:
+    """Every charger along the route, in the order they are met, whatever its detour: the phone filters."""
+    route, found = planned.routes[index], []
+    for c in planned.candidates[index]:
+        measured = cache.get((c.site.id, *_direction(route, c.along_m)))
+        detour = c.estimate_s if measured is None else measured
+        groups = [g for g in c.site.groups if g.power_kw >= planned.min_power_kw]
+        arrival = planned.now + timedelta(seconds=route.seconds_at(c.along_m) + detour / 2)
+        found.append(
             Stop(
-                id=site.id,
-                name=site.name,
-                network=site.network,
-                lat=site.lat,
-                lng=site.lng,
-                along_m=along_m,
-                seconds=seconds,
+                id=c.site.id,
+                name=c.site.name,
+                network=c.site.network,
+                lat=c.site.lat,
+                lng=c.site.lng,
+                along_m=c.along_m,
                 detour_seconds=detour,
+                measured=measured is not None,
                 power_kw=max(g.power_kw for g in groups),
                 points=sum(g.count for g in groups),
-                on_service_area=store.on_service_area(site.lat, site.lng)
-                or bool(AREA_NAME.search(site.name)),
-                price=site_price(store, source, site, min_power_kw, now + timedelta(seconds=seconds)),
+                on_service_area=c.on_service_area,
+                price=site_price(store, c.source, c.site, planned.min_power_kw, arrival),
             )
         )
-    return sorted(stops, key=lambda s: s.along_m), hidden
+    return found
 
 
-def near_route(route: Route, store: Store, min_power_kw: float) -> list[tuple[str, Site, float]]:
+def near_route(route: Route, store: Store, min_power_kw: float) -> list[Candidate]:
     lats, lngs = [p[0] for p in route.line.points], [p[1] for p in route.line.points]
     margin = 0.05
     found = []
@@ -110,8 +146,9 @@ def near_route(route: Route, store: Store, min_power_kw: float) -> list[tuple[st
             continue
         place = route.line.project((site.lat, site.lng))
         if place and place.offset_m <= CORRIDOR_M:
-            found.append((source, site, place.along_m))
-    return sorted(found, key=lambda c: c[2])
+            area = store.on_service_area(site.lat, site.lng) or bool(AREA_NAME.search(site.name))
+            found.append(Candidate(source, site, place.along_m, place.offset_m, area))
+    return sorted(found, key=lambda c: c.along_m)
 
 
 def site_price(store: Store, source: str, site: Site, min_power_kw: float, arrival: datetime) -> Price | None:
@@ -132,60 +169,60 @@ def site_price(store: Store, source: str, site: Site, min_power_kw: float, arriv
     return max(counts, key=lambda p: (counts[p], p.per_kwh)) if counts else None
 
 
-async def _detours(
-    route: Route, candidates: list[tuple[str, Site, float]], google: Google, cache: DetourCache
-) -> dict[str, float]:
-    """Extra driving time for each site. A charger on the other side of the motorway shows by itself:
-    reaching it means going on to the next exit and back."""
-    result: dict[str, float] = {}
+async def measure_detours(planned: Planned, index: int, google: Google, cache: DetourCache) -> None:
+    """Extra driving time for each charger, kept in the cache. One on the other side of the motorway
+    shows by itself: reaching it means going on to the next exit and back."""
+    route = planned.routes[index]
     slots = asyncio.Semaphore(PARALLEL_REQUESTS)
+    directs: dict[tuple, asyncio.Task] = {}
     errors: list[GoogleError] = []
 
-    async def measure(site: Site, along_m: float, key: tuple) -> None:
-        start_m, end_m = max(0.0, along_m - APPROACH_M), min(route.line.length_m, along_m + APPROACH_M)
-        start, end, stop = route.line.at(start_m), route.line.at(end_m), (site.lat, site.lng)
+    async def ask(start: Point, stop: Point | None, end: Point, stopover: bool = False) -> float | None:
         async with slots:
             if errors:
-                return
+                return None
             try:
-                via, direct = await asyncio.gather(
-                    google.seconds_via(start, stop, end), _direct(google, cache, start, end, key[1:])
-                )
+                return await google.seconds_via(start, stop, end, stopover)
             except GoogleError as error:
                 errors.append(error)
-                return
-        if via is not None and direct is not None:
-            result[site.id] = max(0.0, via - direct)
-            cache.put(key, result[site.id])
+                return None
 
-    tasks = []
-    for _, site, along_m in candidates:
-        key = (site.id, *_direction(route, along_m))
+    async def direct(start: Point, end: Point, key: tuple) -> float | None:
         known = cache.get(key)
         if known is not None:
-            result[site.id] = known
-        elif len(tasks) < MAX_NEW_DETOURS:
-            tasks.append(measure(site, along_m, key))
+            return known
+        seconds = await ask(start, None, end)
+        if seconds is not None:
+            cache.put(key, seconds)
+        return seconds
+
+    async def measure(c: Candidate, key: tuple) -> None:
+        first = max(0, int((c.along_m - MARGIN_M) // SEGMENT_M))
+        start = route.line.at(first * SEGMENT_M)
+        end = route.line.at(min(route.line.length_m, (first + 3) * SEGMENT_M))
+        if distance_m(start, end) < 50:
+            return
+        shared = ("direct", *(round(v, 3) for v in (*start, *end)), *key[1:])
+        if shared not in directs:
+            directs[shared] = asyncio.create_task(direct(start, end, shared))
+        stop = (c.site.lat, c.site.lng)
+        via, without = await asyncio.gather(ask(start, stop, end), directs[shared])
+        if via is None or without is None:
+            return
+        if via - without > SUSPECT_S and (c.on_service_area or c.offset_m <= BESIDE_M):
+            # Google may have placed the charger on the opposite carriageway
+            again = await ask(start, stop, end, stopover=True)
+            via = min(via, again) if again is not None else via
+        cache.put(key, max(0.0, via - without))
+
+    tasks = []
+    for c in planned.candidates[index]:
+        key = (c.site.id, *_direction(route, c.along_m))
+        if cache.get(key) is None and len(tasks) < MAX_NEW_DETOURS:
+            tasks.append(measure(c, key))
     await asyncio.gather(*tasks)
-    if errors and not result:
+    if errors and len(errors) >= len(tasks):
         raise errors[0]
-    return result
-
-
-async def _direct(
-    google: Google, cache: DetourCache, start: Point, end: Point, direction: tuple
-) -> float | None:
-    """The same stretch without the stop, measured the same way so that both times compare."""
-    key = ("direct", round(start[0], 3), round(start[1], 3), round(end[0], 3), round(end[1], 3), *direction)
-    known = cache.get(key)
-    if known is not None:
-        return known
-    if distance_m(start, end) < 50:
-        return 0.0
-    seconds = await google.seconds_via(start, None, end)
-    if seconds is not None:
-        cache.put(key, seconds)
-    return seconds
 
 
 def _direction(route: Route, along_m: float) -> tuple[int]:
