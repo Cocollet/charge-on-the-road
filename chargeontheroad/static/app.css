@@ -97,7 +97,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .routes button { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: baseline; padding: 7px 12px; border: 1px solid var(--cc-line-strong); border-radius: var(--cc-radius-m); text-align: left; }
 .routes [aria-pressed="true"] { border-color: var(--cc-amber); background: var(--cc-surface-raised); }
 .routes :is(.time, .end) { text-align: right; white-space: nowrap; }
-.plan-stops button { width: 100%; min-height: 34px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 0 12px; font-size: 14px; color: var(--cc-text-soft); text-align: left; }
+.plan-stops .link { padding: 0 12px; }
+.plan-stops button:not(.link) { width: 100%; min-height: 34px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 0 12px; font-size: 14px; color: var(--cc-text-soft); text-align: left; }
 :is(.stops, .plan-stops) .planned { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--cc-amber); color: var(--cc-on-amber); font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; }
 #road-sheet { display: flex; flex-direction: column; gap: 10px; }
 .road { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

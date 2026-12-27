@@ -842,12 +842,32 @@ function drawSheet(found) {
     return;
   }
   sync($("routes"), trip.routes.map((r, index) => routeLine(r, index, seen[index])));
-  sync($("plan-stops"), (plan?.stops ?? []).map((stop) => planLine(found.rows.find((r) => r.id === stop.id), found)));
+  sync($("plan-stops"), [
+    ...(plan?.stops ?? []).map((stop) => planLine(found.rows.find((r) => r.id === stop.id), found)),
+    ...(changedHere().length ? [backToAdvice()] : []),
+  ]);
   // Without a plan, the reason is written just above
   const short = !plan && startLevel() !== null;
   $("leave").textContent = short ? "Partir quand même" : "Partir";
   $("leave").className = `button ${short ? "secondary" : "primary"}`;
   $("leave").href = wholeTrip(plan, found);
+}
+
+/** The person's own choices, on the route shown. */
+const changedHere = () => {
+  const here = new Set(route().stops.map((stop) => stop.id));
+  return [...state.mine.add, ...state.mine.skip].filter((id) => here.has(id));
+};
+
+function backToAdvice() {
+  const item = make("li"), button = make("button", "Revenir aux arrêts conseillés", "link");
+  button.type = "button";
+  button.addEventListener("click", () => {
+    const gone = new Set(changedHere()), keep = (ids) => ids.filter((id) => !gone.has(id));
+    change({ add: keep(state.mine.add), skip: keep(state.mine.skip) });
+  });
+  item.append(button);
+  return item;
 }
 
 /** One stop of the trip chosen, in a line. */

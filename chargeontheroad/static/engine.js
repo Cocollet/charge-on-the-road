@@ -241,6 +241,9 @@ export function chargeSeconds(from, to, powerKw, car = CAR) {
   return seconds;
 }
 
+/** In euros, against stopping on a battery still well charged: a little above 40 %, then no price makes up for it. */
+const tooEarly = (level) => Math.max(0, level - LOW_ENOUGH) + Math.max(0, level - LOW_ENOUGH - 10) * 5;
+
 /** The stops to make: as few as possible, met with a battery low enough, then the best mix of time and
     price, each charge going to `most` %. `required`: ids of stops the person wants. When the level wanted at the destination cannot
     be reached, the plan that comes closest, with `short`. Null when the known chargers are not enough.
@@ -267,7 +270,7 @@ export function planCharges(rows, totalM, percent, per100km, { atStop, atEnd, mo
         target = Math.max(level, most);
         const seconds = chargeSeconds(level, target, row.powerKw, car);
         const money = energy(level, target, car) * (row.price ?? ASSUMED_PRICE) + feesCost(row, seconds / 60);
-        const early = wanted[i] ? 0 : Math.max(0, level - LOW_ENOUGH) * 5; // euros: no price makes up for it
+        const early = wanted[i] ? 0 : tooEarly(level);
         spent += early + 1000 + ((seconds + STOP_S + detour[i]) / 60) * EURO_PER_MINUTE + money; // 1000: one stop less wins over everything
       }
       for (let j = i + 1; j <= end; j++) {
