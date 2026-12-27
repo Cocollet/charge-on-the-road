@@ -1,0 +1,46 @@
+/* Neutral look of the repository. An instance may load its own theme after this file (COTR_THEME_URL):
+   same variable names, other values. */
+:root {
+  --cc-bg: #111417;
+  --cc-surface: #191d21;
+  --cc-surface-raised: #22272c;
+  --cc-line: #2d3339;
+  --cc-line-strong: #434b53;
+  --cc-text: #eceff1;
+  --cc-text-soft: #c6ccd1;
+  --cc-text-muted: #929ba3;
+  --cc-amber: #7cc4f8;
+  --cc-amber-soft: #a5d7fb;
+  --cc-on-amber: #0b1116;
+  --cc-ok: #6fd39a;
+  --cc-ok-bg: #12291d;
+  --cc-warn: #e8dc8a;
+  --cc-warn-bg: #2a2819;
+  --cc-down: #ff8f86;
+  --cc-radius-m: 12px;
+  --cc-radius-l: 20px;
+  --cc-radius-pill: 999px;
+  --cc-focus-ring: 0 0 0 3px rgba(124, 196, 248, 0.35);
+  --cc-font-display: Lora, Georgia, serif;
+  --cc-font-sans: Inter, system-ui, sans-serif;
+}
+
+[data-theme="light"] {
+  --cc-bg: #f2f4f6;
+  --cc-surface: #fafbfc;
+  --cc-surface-raised: #ffffff;
+  --cc-line: #dde2e6;
+  --cc-line-strong: #bcc5cc;
+  --cc-text: #171b1f;
+  --cc-text-soft: #414a52;
+  --cc-text-muted: #5f6971;
+  --cc-amber: #0a5f9e;
+  --cc-amber-soft: #084c7f;
+  --cc-on-amber: #ffffff;
+  --cc-ok: #176b3a;
+  --cc-ok-bg: #dff2e6;
+  --cc-warn: #635b00;
+  --cc-warn-bg: #f3f0c8;
+  --cc-down: #b3261e;
+  --cc-focus-ring: 0 0 0 3px rgba(10, 95, 158, 0.3);
+}
