@@ -49,16 +49,16 @@ class Position(BaseModel):
     lng: float = Field(ge=-180, le=180)
 
 
-class Destination(BaseModel):
+class Place(BaseModel):
     placeId: str | None = Field(default=None, max_length=300)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
 
 
 class TripRequest(BaseModel):
-    origin: Position
+    origin: Place
     heading: int | None = Field(default=None, ge=0, le=360)
-    destination: Destination
+    destination: Place
     minPowerKw: float = Field(default=150, ge=50, le=400)
     maxDetourMin: float = Field(default=5, ge=0, le=30)
 
@@ -186,17 +186,23 @@ def create_app(
     async def plan(query: TripRequest) -> dict:
         if settings.demo:
             return demo.trip_answer(query.minPowerKw, query.maxDetourMin)
-        target = query.destination
-        if not target.placeId and (target.lat is None or target.lng is None):
-            return JSONResponse({"error": "Destination manquante."}, status_code=422)
+        for place, missing in (
+            (query.origin, "Départ manquant."),
+            (query.destination, "Destination manquante."),
+        ):
+            if not place.placeId and (place.lat is None or place.lng is None):
+                return JSONResponse({"error": missing}, status_code=422)
         now = datetime.now(UTC)
-        origin = (query.origin.lat, query.origin.lng)
         heading = query.heading % 360 if query.heading is not None else None
-        route = await google.route(origin, target.model_dump(exclude_none=True), heading)
+        route = await google.route(
+            query.origin.model_dump(exclude_none=True),
+            query.destination.model_dump(exclude_none=True),
+            heading,
+        )
         stops, hidden = await trip.find_stops(
             route, store, google, detours, now, query.minPowerKw, query.maxDetourMin
         )
-        celsius = await weather.temperature(client, *origin)
+        celsius = await weather.temperature(client, *route.line.points[0])
         return trip_answer(route, stops, hidden, now, weather.consumption(celsius))
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")

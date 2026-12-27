@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
@@ -130,6 +131,15 @@ def test_lists_the_chargers_of_the_route_in_order(client):
     assert answer["consumption"] == 23
 
 
+def test_the_trip_can_start_from_a_place(client, outside):
+    answer = plan(client, origin={"placeId": "start"}, heading=90)
+
+    body = json.loads(next(r for r in outside.requests if r.url.host == "routes.googleapis.com").content)
+    assert answer.status_code == 200
+    assert body["origin"] == {"placeId": "start"}
+    assert plan(client, origin={}).json() == {"error": "Départ manquant."}
+
+
 def test_settings_change_the_list(client):
     assert [s["id"] for s in plan(client, maxDetourMin=30).json()["stops"]] == ["early", "wrong-side", "late"]
     assert "slow" in [s["id"] for s in plan(client, minPowerKw=50).json()["stops"]]
@@ -197,9 +207,10 @@ def test_an_answer_without_battery_is_not_an_error(payload):
     assert vehicle.parse_skoda(payload) is None
 
 
-def test_the_position_sent_to_the_weather_is_rounded(client, outside):
-    plan(client, origin={"lat": 46.123456, "lng": 5.123456})
-    [request] = [r for r in outside.requests if r.url.host == "api.open-meteo.com"]
+def test_the_position_sent_to_the_weather_is_rounded(outside):
+    http = httpx.AsyncClient(transport=httpx.MockTransport(outside))
+    assert asyncio.run(weather.temperature(http, 46.123456, 5.123456)) == 20
+    [request] = outside.requests
 
     assert (request.url.params["latitude"], request.url.params["longitude"]) == ("46.1", "5.1")
 

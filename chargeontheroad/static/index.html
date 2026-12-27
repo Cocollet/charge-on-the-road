@@ -46,6 +46,17 @@
         <ul id="places" aria-label="Lieux trouvés"></ul>
         <p class="muted small">Google Maps</p>
       </div>
+      <div class="spread" id="origin-here">
+        <p>Départ de ta position</p>
+        <button type="button" class="link" id="origin-change">Changer</button>
+      </div>
+      <div id="origin-field" hidden>
+        <div class="spread">
+          <label for="origin">Départ</label>
+          <button type="button" class="link" id="origin-reset">Ma position</button>
+        </div>
+        <input id="origin" type="search" enterkeyhint="search" placeholder="Ville, adresse ou lieu" aria-controls="places">
+      </div>
     </form>
     <section class="card" aria-labelledby="battery-title">
       <div class="spread baseline">

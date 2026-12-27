@@ -64,16 +64,14 @@ class Google:
         self._max_traffic = max_traffic
         self._max_basic = max_basic
 
-    async def route(self, origin: Point, destination: dict, heading: int | None = None) -> Route:
-        """Fastest route with traffic. `destination`: {"placeId": …} or {"lat": …, "lng": …}."""
-        start = _waypoint(origin)
-        if heading is not None:
+    async def route(self, origin: dict, destination: dict, heading: int | None = None) -> Route:
+        """Fastest route with traffic. Both ends: {"placeId": …} or {"lat": …, "lng": …}."""
+        start = _end(origin)
+        if heading is not None and "location" in start:
             start["location"]["heading"] = heading
         body = {
             "origin": start,
-            "destination": {"placeId": destination["placeId"]}
-            if destination.get("placeId")
-            else _waypoint((destination["lat"], destination["lng"])),
+            "destination": _end(destination),
             "travelMode": "DRIVE",
             "routingPreference": "TRAFFIC_AWARE",
             "languageCode": "fr",
@@ -168,6 +166,12 @@ def parse_route(data: dict) -> Route:
     else:
         profile.append((line.length_m, seconds))
     return Route(line, seconds, profile, line.points[-1])
+
+
+def _end(place: dict) -> dict:
+    if place.get("placeId"):
+        return {"placeId": place["placeId"]}
+    return _waypoint((place["lat"], place["lng"]))
 
 
 def _waypoint(point: Point) -> dict:

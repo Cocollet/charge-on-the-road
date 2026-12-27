@@ -16,6 +16,7 @@ const state = {
   screen: "destination",
   settings: { ...DEFAULTS, ...load("settings") },
   destination: null,
+  origin: null, // place typed as departure; null = current position
   trip: null,
   line: null,
   approximate: false, // times worked out here, without traffic
@@ -117,7 +118,7 @@ function onPosition({ coords, timestamp }) {
   };
   const straight = before ? distance([before.lat, before.lng], here) : 0;
   let driven = straight > 25 ? straight : 0;
-  if (state.line) {
+  if (state.line && !state.origin) {
     const place = project(state.line, here, state.alongM || null);
     state.offRoute = place.offsetM > OFF_ROUTE_M ? state.offRoute + 1 : 0;
     if (!state.offRoute) {
@@ -200,9 +201,10 @@ function setTrip(trip) {
 }
 
 async function calculate() {
-  const { position, destination, settings } = state;
+  const { position, origin, destination, settings } = state;
   const trip = await api("/api/trip", {
-    origin: { lat: position.lat, lng: position.lng }, heading: position.heading,
+    ...(origin ? { origin: { placeId: origin.id } }
+      : { origin: { lat: position.lat, lng: position.lng }, heading: position.heading }),
     destination: destination.id ? { placeId: destination.id } : { lat: destination.lat, lng: destination.lng },
     minPowerKw: settings.minPowerKw, maxDetourMin: settings.maxDetourMin,
   });
@@ -218,7 +220,7 @@ $("plan").addEventListener("click", async (event) => {
   button.textContent = "Calcul du trajet…";
   $("setup-error").hidden = true;
   try {
-    await locate();
+    if (!state.origin) await locate();
     await calculate();
     go("ready");
   } catch (error) {
@@ -227,7 +229,7 @@ $("plan").addEventListener("click", async (event) => {
   } finally {
     button.classList.remove("busy");
     button.textContent = "Voir les bornes du trajet";
-    button.disabled = !state.destination;
+    allowPlan();
   }
 });
 
@@ -255,10 +257,18 @@ let session = crypto.randomUUID();
 let typing = null;
 let asked = 0;
 
-$("destination").addEventListener("input", (event) => {
-  state.destination = null;
-  $("plan").disabled = true;
+let field = "destination"; // the one being filled: both share the list of places found
+
+function allowPlan() {
+  $("plan").disabled = !state.destination || Boolean($("origin").value.trim() && !state.origin);
+}
+
+for (const name of ["destination", "origin"]) $(name).addEventListener("input", (event) => {
+  field = name;
+  state[name] = null;
+  allowPlan();
   clearTimeout(typing);
+  asked++;
   const text = event.target.value.trim();
   if (text.length < 3) { showPlaces([]); return; }
   typing = setTimeout(() => search(text), 350);
@@ -269,6 +279,22 @@ $("destination-form").addEventListener("submit", (event) => {
   const first = $("places").querySelector("button");
   if (first) first.click();
 });
+
+$("origin-change").addEventListener("click", () => {
+  $("origin-here").hidden = true;
+  $("origin-field").hidden = false;
+  $("origin").focus();
+});
+
+function leaveFromHere() {
+  state.origin = null;
+  $("origin").value = "";
+  $("origin-field").hidden = true;
+  $("origin-here").hidden = false;
+  if (field === "origin") { clearTimeout(typing); asked++; showPlaces([]); }
+  allowPlan();
+}
+$("origin-reset").addEventListener("click", leaveFromHere);
 
 async function search(text) {
   const number = ++asked;
@@ -288,6 +314,7 @@ async function search(text) {
 }
 
 function showPlaces(places) {
+  $(field === "origin" ? "origin-field" : "destination-help").after($("places-box"));
   $("places-box").hidden = !places.length;
   $("places").replaceChildren(...places.map((place) => {
     const item = document.createElement("li");
@@ -301,13 +328,13 @@ function showPlaces(places) {
 }
 
 function choose(place) {
-  state.destination = { id: place.id, name: place.name };
+  state[field] = { id: place.id, name: place.name };
   asked++;
   session = crypto.randomUUID();
-  $("destination").value = place.detail ? `${place.name}, ${place.detail}` : place.name;
-  $("destination").blur();
+  $(field).value = place.detail ? `${place.name}, ${place.detail}` : place.name;
+  $(field).blur();
   showPlaces([]);
-  $("plan").disabled = false;
+  allowPlan();
 }
 
 async function readShared() {
@@ -373,6 +400,11 @@ $("settings-back").addEventListener("click", () => history.back());
 window.addEventListener("popstate", (event) => go(event.state?.screen || "destination", { push: false }));
 for (const id of ["open-waze", "open-google"]) $(id).addEventListener("click", () => {
   state.nextRefresh = Date.now() + REFRESH_MS;
+  if (state.origin) { // on the road, only the real position counts
+    leaveFromHere();
+    state.approximate = true;
+    state.nextRefresh = 0;
+  }
   setTimeout(() => go("drive"), 300);
 });
 
@@ -445,7 +477,7 @@ function drawReady() {
   const level = battery();
   $("ready-destination").textContent = destination.name;
   const traffic = trip.calculatedAt ? ` avec le trafic de ${clock(trip.calculatedAt)}` : "";
-  $("ready-summary").textContent = kilometres(trip.lengthM) + (trip.seconds ? `, ${duration(trip.seconds)}${traffic}` : "");
+  $("ready-summary").textContent = (state.origin ? `Depuis ${state.origin.name}, ` : "") + kilometres(trip.lengthM) + (trip.seconds ? `, ${duration(trip.seconds)}${traffic}` : "");
   $("ready-stops").textContent = trip.stops.length;
   $("ready-priced").textContent = trip.stops.filter((stop) => stop.price !== null).length;
   const charges = chargesNeeded(trip.lengthM, level?.percent ?? null, perHundred(), state.settings.alertPercent);
