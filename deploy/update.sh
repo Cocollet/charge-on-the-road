@@ -11,6 +11,7 @@ NAME=charge-on-the-road
 export UV_PYTHON_PREFERENCE=only-system
 
 main() {
+    umask 022  # the service reads these files as another user, whatever the caller had set
     cd "$APP"
     old=$(git rev-parse --short HEAD)
     git pull --ff-only -q
