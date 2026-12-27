@@ -1,0 +1,28 @@
+# Installed and restarted by deploy/update.sh
+[Unit]
+Description=ChargeOnTheRoad (EV chargers on the route)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cotr
+Group=cotr
+WorkingDirectory=/opt/charge-on-the-road
+Environment=COTR_DATA_DIR=/var/lib/charge-on-the-road
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Keys and settings: read by systemd as root, never by the update script nor by git
+EnvironmentFile=/etc/charge-on-the-road.env
+# One process only: the detours and the last battery level live in its memory
+ExecStart=/opt/charge-on-the-road/.venv/bin/uvicorn --factory chargeontheroad.app:create_app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers
+StateDirectory=charge-on-the-road
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
