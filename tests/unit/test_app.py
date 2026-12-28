@@ -11,9 +11,7 @@ from fastapi.testclient import TestClient
 from chargeontheroad import theme, vehicle, weather
 from chargeontheroad.app import STATIC, create_app
 from chargeontheroad.config import Settings
-from chargeontheroad.sources import amenities
 from chargeontheroad.sources.france import Group, Site
-from chargeontheroad.sources.service_areas import parse
 from chargeontheroad.store import Store
 
 VIN = "TMBTEST0000000001"
@@ -373,7 +371,7 @@ def test_what_is_around_does_not_need_a_trip(client):
 
 
 def test_what_is_around_comes_from_what_was_read(client, tmp_path, outside):
-    Store(tmp_path / "chargers.sqlite").keep_amenities({"early": {"food": ["Le Snack"]}})
+    Store(tmp_path / "chargers.sqlite").replace_surroundings({"early": {"food": ["Le Snack"]}}, [])
     answer = client.post("/api/amenities", json={"ids": ["early", "late"]}).json()
 
     assert answer == {"amenities": {"early": {"food": ["Le Snack"]}}}
@@ -431,31 +429,6 @@ def test_a_bad_theme_leaves_the_previous_one(tmp_path, bad):
         )
 
     assert (tmp_path / "theme" / "tokens.css").read_text() == "before"
-
-
-def test_what_there_is_around_a_charger():
-    here = Site("a", "A", "N", 46.0, 5.0, [])
-    elements = [
-        {"type": "node", "lat": 46.001, "lon": 5.0, "tags": {"amenity": "fast_food", "brand": "Le Snack"}},
-        {"type": "way", "center": {"lat": 46.0, "lon": 5.001}, "tags": {"amenity": "toilets"}},
-        {"type": "node", "lat": 46.0, "lon": 5.0, "tags": {"amenity": "toilets", "access": "private"}},
-        {"type": "node", "lat": 46.02, "lon": 5.0, "tags": {"tourism": "hotel", "name": "Too far"}},
-    ]
-    assert amenities.parse({"elements": elements}, [here]) == {"a": {"food": ["Le Snack"], "toilets": []}}
-    assert "around:300,46.00000,5.00000" in amenities.query([here])
-    with pytest.raises(ValueError, match="incomplete"):
-        amenities.parse({"remark": "runtime error: timed out", "elements": []}, [here])
-
-
-def test_service_areas(tmp_path):
-    store = Store(tmp_path / "db.sqlite")
-    bounds = {"minlat": 46.0, "minlon": 5.0, "maxlat": 46.01, "maxlon": 5.01}
-    store.replace_service_areas(
-        parse({"elements": [{"type": "way", "bounds": bounds}, {"type": "node", "lat": 47.0, "lon": 5.0}]})
-    )
-
-    assert store.on_service_area(46.005, 5.005) and store.on_service_area(47.001, 5.001)
-    assert not store.on_service_area(46.5, 5.0)
 
 
 def test_a_failed_update_keeps_the_previous_data(tmp_path):

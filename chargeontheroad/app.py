@@ -28,7 +28,6 @@ from . import demo, trip, weather
 from .config import Settings
 from .google import Google, GoogleError, Route
 from .osrm import Osrm
-from .sources.amenities import Surroundings
 from .sources.availability import Availability
 from .store import Store
 from .tariffs import Price
@@ -116,14 +115,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        readers = []
+        updater = None
         if not settings.demo and transport is None:
-            readers = [Updater(settings, store), Surroundings(store, AGENT)]
-        for reader in readers:
-            reader.start()
+            updater = Updater(settings, store)
+            updater.start()
         yield
-        for reader in readers:
-            reader.stop()
+        if updater:
+            updater.stop()
         await client.aclose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

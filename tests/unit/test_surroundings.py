@@ -1,60 +1,78 @@
-import httpx
+import csv
+import gzip
+import importlib.util
+import io
+from pathlib import Path
+
 import pytest
 
-from chargeontheroad.sources import amenities
-from chargeontheroad.sources.amenities import BATCH, IDLE_S, LONGEST_S, PAUSE_S, Surroundings
+from chargeontheroad.config import Settings
+from chargeontheroad.sources import surroundings
 from chargeontheroad.sources.france import Group, Site
 from chargeontheroad.store import Store
+from chargeontheroad.updates import Updater
+
+spec = importlib.util.spec_from_file_location("tool", Path(__file__).parents[2] / "tools" / "surroundings.py")
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+
+POINT = {"type": "Point", "coordinates": [5.0, 46.001]}
+SQUARE = {
+    "type": "MultiPolygon",
+    "coordinates": [[[[5.01, 46.0], [5.02, 46.0], [5.02, 46.003], [5.01, 46.0]]]],
+}
 
 
-@pytest.fixture
-def store(tmp_path):
-    store = Store(tmp_path / "chargers.sqlite")
-    sites = [Site(f"s{i:02}", "A", "N", 46 + i / 100, 5.0, [Group(50 + i, 1)]) for i in range(BATCH + 5)]
-    store.replace_sites("france", sites, {})
-    return store
+def feature(geometry, **tags):
+    return {"geometry": geometry, "properties": tags}
 
 
-class Server:
-    def __init__(self, *states):
-        self.states, self.bodies = list(states), []
-
-    def client(self):
-        return httpx.Client(transport=httpx.MockTransport(self))
-
-    def __call__(self, request):
-        self.bodies.append(request.content.decode())
-        state = self.states.pop(0) if self.states else 200
-        if state is None:
-            raise httpx.ConnectError("refused")
-        snack = {"type": "node", "lat": 46.44, "lon": 5.0, "tags": {"amenity": "cafe", "name": "Chez Lui"}}
-        return httpx.Response(state, json={"elements": [snack]})
+def file(*rows):
+    out = io.StringIO()
+    csv.writer(out).writerows(rows)
+    return gzip.compress(out.getvalue().encode())
 
 
-def test_every_charger_is_read_once_the_powerful_ones_first(store):
-    server, surroundings = Server(), Surroundings(store, "test")
-    with server.client() as client:
-        assert [surroundings.step(client) for _ in range(3)] == [PAUSE_S, PAUSE_S, IDLE_S]
-
-    assert len(server.bodies) == 2
-    assert "46.44000" in server.bodies[0] and "46.00000" not in server.bodies[0]
-    assert store.amenities(["s44", "s00", "other"]) == {"s44": {"cafe": ["Chez Lui"]}, "s00": {}}
-
-
-def test_a_server_that_refuses_is_asked_less_and_less(store):
-    server, surroundings = Server(*[None, 429] * 6), Surroundings(store, "test")
-    with server.client() as client:
-        waits = [surroundings.step(client) for _ in range(12)]
-        assert waits == sorted(waits) and waits[0] > PAUSE_S and waits[-1] == LONGEST_S
-        assert store.amenities(["s44"]) == {}
-        assert surroundings.step(client) == PAUSE_S  # back to normal
-    assert store.amenities(["s44"])
+def test_the_tool_keeps_what_is_worth_knowing():
+    assert tool.row(feature(POINT, amenity="fast_food", name="A", brand="Le  Snack")) == (
+        *("food", 46.001, 5.0, 46.001, 5.0),
+        "Le Snack",
+    )
+    assert tool.row(feature(SQUARE, highway="services")) == ("area", 46.0, 5.01, 46.003, 5.02, "")
+    assert tool.row(feature(POINT, amenity="toilets", access="private")) is None
+    assert tool.row(feature(POINT, amenity="bench")) is None
 
 
-def test_what_is_too_old_is_read_again(store, monkeypatch):
-    server, surroundings = Server(), Surroundings(store, "test")
-    with server.client() as client:
-        while surroundings.step(client) != IDLE_S:
-            pass
-        monkeypatch.setattr(amenities, "KEEP", -amenities.KEEP)
-        assert surroundings.step(client) == PAUSE_S
+def test_near_a_charger_to_the_edge_of_a_building():
+    here, there = (
+        Site(i, "A", "N", 46.0, lng, [Group(300, 1)]) for i, lng in (("here", 5.0), ("there", 5.0095))
+    )
+    content = file(
+        ("food", 46.001, 5.0, 46.001, 5.0, "Le Snack"),
+        ("shop", 46.0, 5.01, 46.003, 5.02, "Grand Magasin, SA"),  # its middle is 500 m away, its edge 40 m
+        ("toilets", 46.004, 5.0, 46.004, 5.0, ""),  # 450 m
+        ("area", 46.0, 5.01, 46.003, 5.02, ""),
+        ("area", 47.0, 5.0, 47.0, 5.0, ""),
+    )
+    found, areas = surroundings.around(surroundings.read(content), [here, there])
+
+    assert found == {"here": {"food": ["Le Snack"]}, "there": {"shop": ["Grand Magasin, SA"]}}
+    assert areas[0] == pytest.approx((45.9988, 5.0088, 46.0042, 5.0212))
+    assert areas[1] == pytest.approx((46.9965, 4.9965, 47.0035, 5.0035))
+
+
+def test_the_nightly_update_keeps_them(tmp_path, monkeypatch):
+    store = Store(tmp_path / "db.sqlite")
+    store.replace_sites("france", [Site("a", "A", "N", 46.0, 5.0, [Group(300, 1)])], {})
+    updater = Updater(Settings(data_dir=tmp_path), store)
+    rows = [("cafe", 46.0, 5.0, 46.0, 5.0, "Chez Lui"), ("area", 46.0, 5.0, 46.0, 5.0, "")]
+    monkeypatch.setattr(surroundings, "download", lambda client: file(*rows))
+
+    updater._surroundings(None)
+    assert store.amenities(["a", "b"]) == {"a": {"cafe": ["Chez Lui"]}}
+    assert store.on_service_area(46.001, 5.001) and not store.on_service_area(46.01, 5.0)
+
+    monkeypatch.setattr(surroundings, "download", lambda client: file(rows[0]))
+    with pytest.raises(ValueError, match="area"):
+        updater._surroundings(None)
+    assert store.on_service_area(46.0, 5.0)  # what was there stays
