@@ -1,5 +1,5 @@
 import {
-  Odometer, addReading, afterPlan, aroundTime, batteryNow, byPrice, consumption, distance, inWeather, makeLine, markCheapest, markExtraCharges,
+  LEAST, Odometer, addReading, afterPlan, aroundTime, batteryNow, byPrice, consumption, distance, inWeather, insteadOf, makeLine, markCheapest, markExtraCharges,
   planCharges, preferCar, project, sameRoute, secondsAt, sharedPlace, sortOut, upcoming, whyNoPlan,
 } from "./engine.js";
 import { TripMap, loadGoogle } from "./map.js";
@@ -44,6 +44,7 @@ const state = {
   stopIn: "", // the choice made for it, in minutes
   window: null, // {from, to}: what the list shows around that time, in ms
   stop: null, // id of the charger opened
+  place: null, // number of the stop of the plan it could replace: the arrows go through these chargers only
   find: "",
   status: new Map(), // free points, by charger
   amenities: new Map(),
@@ -512,7 +513,7 @@ function view(index = state.route, mine = state.mine) {
   let around = null;
   if (state.stopAt) { // only the chargers met about then, whatever the order of the list
     const off = (row) => start + row.seconds * 1000 - state.stopAt;
-    const all = [...reachable, ...later].filter((row) => !row.low || row.recharged > atStop).sort((a, b) => a.seconds - b.seconds);
+    const all = [...reachable, ...later].filter((row) => !row.low || row.tight || row.recharged > atStop).sort((a, b) => a.seconds - b.seconds);
     around = aroundTime(all.map(off), state.window);
     const inside = (row) => row.id === state.stop || (off(row) >= around.from && off(row) <= around.to);
     [reachable, later, hidden] = [all.filter(inside), [], hidden.filter(inside)];
@@ -525,7 +526,15 @@ function view(index = state.route, mine = state.mine) {
     : mine.add.length && planCharges(all.filter((row) => usable(row) && !mine.add.includes(row.id)), left, level, per100, levels) ? { kind: "mine" }
       : whyNoPlan(all.filter(usable), left, level, per100, levels);
   const seconds = r.seconds === null ? null : r.seconds - secondsAt(r.profile, alongM); // driving only, without the stops
-  return { rows: every, useless, kept, reachable, later, hidden, around, plan, why, order, left, seconds, start };
+  /** The other choices for one stop of the plan, as they are met after the stops before it only. */
+  const instead = (number) => {
+    if (!plan?.stops[number - 1]) return [];
+    const met = afterPlan(all, { stops: plan.stops.slice(0, number - 1) }, per100, start)
+      .filter((row) => order.has(row.id) || row.id === state.stop || (row.detourSeconds <= maxDetourMin * 60 + 30 && suits(row)));
+    return insteadOf(number, met, plan, left, level, per100, levels)
+      .filter((row) => order.has(row.id) || (row.recharged ?? row.arrival) <= chargeTo - 20).map((row) => ({ ...row, instead: number }));
+  };
+  return { rows: every, useless, kept, reachable, later, hidden, around, plan, why, order, instead, left, seconds, start };
 }
 
 /** What touching « Ajouter » would do for a charger that is not in the plan. */
@@ -538,12 +547,19 @@ function proposal(id, found) {
   };
   const added = attempt(add);
   if (!before) return added.plan ? { kind: "add", mine: added.mine, plan: added.plan } : { kind: "none" };
-  const replaces = (after) => before.stops.findIndex((stop) => !after.order.has(stop.id));
-  if (added.plan && !worse(added.plan, before)) return { kind: "replace", number: replaces(added) + 1, mine: added.mine, plan: added.plan };
+  // In place of the closest stop, the others staying as they are
+  const { meters } = found.rows.find((row) => row.id === id), ids = before.stops.map((stop) => stop.id);
+  const far = (stop) => (stop === before.stops[state.place - 1] ? -1 : Math.abs(stop.meters - meters));
+  for (const stop of [...before.stops].sort((a, b) => far(a) - far(b))) {
+    const after = attempt([...new Set([...add, ...ids])].filter((other) => other !== stop.id));
+    if (after.plan && !worse(after.plan, before)) return { kind: "replace", number: ids.indexOf(stop.id) + 1, mine: after.mine, plan: after.plan };
+  }
+  const replaces = (after) => after.order.get(id)?.number ?? 0;
+  if (added.plan && !worse(added.plan, before)) return { kind: "replace", number: replaces(added), mine: added.mine, plan: added.plan };
   // Another stop asked for earlier may be the one to give up
   for (const other of add) {
     const after = attempt(add.filter((kept) => kept !== other));
-    if (after.plan && !worse(after.plan, before)) return { kind: "replace", number: replaces(after) + 1, mine: after.mine, plan: after.plan };
+    if (after.plan && !worse(after.plan, before)) return { kind: "replace", number: replaces(after), mine: after.mine, plan: after.plan };
   }
   return added.plan && !(added.plan.short && !before.short) ? { kind: "add", mine: added.mine, plan: added.plan } : { kind: "none" };
 }
@@ -778,8 +794,8 @@ function summary(row, { order }) {
   info.append(make("span", free.text, free.bad ? "bad" : ""), ` · ${access(row)}`);
   if (row.extraCharges) info.append(make("span", row.extraCharges === Infinity ? "trop tôt" : `+${plural(row.extraCharges, "recharge", "recharges")}`, "extra"));
   // The battery is then the one left after charging at an earlier stop of the plan
-  const charged = !planned && row.low && row.recharged > 0 ? [...order.values()].filter((stop) => stop.meters < row.meters).length : 0;
-  if (charged) info.append(make("span", `après l’arrêt ${charged}`, "charged"));
+  const charged = chargedAt(row, order);
+  if (charged) info.append(make("span", `si recharge à l’arrêt ${charged.number}`, "charged"));
   const around = state.amenities.get(row.id) ?? {}, icons = make("span", null, "icons");
   for (const symbol of new Set(AMENITIES.filter(([kind]) => around[kind]).map(([, symbol]) => symbol))) icons.append(icon(symbol));
   if (icons.children.length) info.append(icons);
@@ -787,13 +803,16 @@ function summary(row, { order }) {
   return [name, when, left, price, ...(place ? [make("span", place, "place")] : []), info];
 }
 
+/** The last stop of the plan before a charger that is out of reach without it. */
+const chargedAt = (row, order) => (row.low && row.recharged > 0 ? [...order.values()].findLast((stop) => stop.meters < row.meters && stop.number < (row.instead ?? Infinity)) : null);
+
 /** Battery on arrival: now if the car can get there, else after the charges of the plan. */
 function arrival(row, planned) {
   const about = state.approximate || (startLevel() === battery()?.percent && battery()?.estimated) ? "~" : "";
   if (row.arrival === null) return { text: "?", kind: "" };
   if (planned?.number > 1) return { text: percent(planned.from), kind: "" };
   if (!row.low) return { text: about + percent(row.arrival), kind: "" };
-  if (row.recharged > 0) return { text: percent(row.recharged), kind: "after" };
+  if (row.recharged > 0) return { text: percent(row.recharged), kind: row.recharged < state.settings.atStop ? "low" : "after" };
   return row.arrival > 1 ? { text: about + percent(row.arrival), kind: "low" } : { text: "–", kind: "after" };
 }
 
@@ -821,6 +840,10 @@ function detail(row, found) {
   const say = (text, className) => { if (text) box.append(make("p", text, className)); };
   const after = row.wait ? ", recharges comprises" : "";
   say(`À ${kilometres(row.meters)}, arrivée ${leaving() ? moment(found.start + (row.seconds + row.wait) * 1000) : `vers ${clock(found.start + (row.seconds + row.wait) * 1000)}`}${after}.`);
+  const charged = chargedAt(row, found.order);
+  const reached = row.recharged ?? row.arrival;
+  if (!planned && row.low && reached >= LEAST && reached < state.settings.atStop) say(`Juste : ${percent(reached)} à l’arrivée, sous les ${percent(state.settings.atStop)} à garder.`, "bad");
+  if (charged) say(`${percent(planned ? planned.from : row.recharged)} à l’arrivée, en repartant de l’arrêt ${charged.number} à ${percent(charged.to)}, ${kilometres(row.meters - charged.meters)} plus tôt.`);
   if (row.status) say(`${availabilityDetail(row.status)}.`, availability(row, row.status).bad ? "bad" : "");
   if (row.local === null) say("Prix inconnu.");
   else say(`${money(row.local, row.currency)} le kWh à cette heure-là${row.currency === "EUR" ? "" : `, environ ${money(row.price)}`}.`);
@@ -864,11 +887,12 @@ function detail(row, found) {
 
 /** Opens a charger under its name, or closes it. What was touched stays where it is; the list only moves
     when the end of the charger would be hidden. */
-function pick(id) {
+function pick(id, stepping = false) {
   const opening = id !== state.stop, list = $("list");
   const find = () => list.querySelector(`[data-stop="${CSS.escape(id)}"]`), top = () => find()?.getBoundingClientRect().top ?? 0;
   const before = top();
   state.stop = opening ? id : null;
+  if (!opening) state.place = null; else if (!stepping) state.place = placeOf(id);
   draw();
   if (opening) measure([id]);
   if (opening && map && !$("stop-sheet").hidden) map.reveal(id, framing());
@@ -923,7 +947,7 @@ function drawSheet(found) {
   if (!found) return;
   const { trip } = state;
   const inList = state.driving && (wide.matches || screen() === "list");
-  const row = inList ? null : found.rows.find((r) => r.id === state.stop);
+  const row = inList ? null : [...choices(found), ...found.rows].find((r) => r.id === state.stop);
   $("stop-sheet").hidden = !row;
   $("trip-sheet").hidden = Boolean(row) || state.driving;
   $("road-sheet").hidden = Boolean(row) || !state.driving;
@@ -933,8 +957,8 @@ function drawSheet(found) {
     const head = make("div", null, "head");
     head.append(...summary(row, found));
     sync($("stop-card"), [head, detail(row, found)]);
-    const along = onMap(found), at = along.findIndex((r) => r.id === row.id);
-    $("stop-place").textContent = `Borne ${at + 1} sur ${along.length}`;
+    const along = choices(found), at = along.findIndex((r) => r.id === row.id);
+    $("stop-place").textContent = `${state.place ? `Arrêt ${state.place} · b` : "B"}orne ${at + 1} sur ${along.length}`;
     for (const [id, step] of [["stop-previous", -1], ["stop-next", 1]]) $(id).disabled = !along[at + step];
     return;
   }
@@ -1063,6 +1087,11 @@ function drawOptions(found) {
   for (const id of ["plan-check", "settings-check"]) { $(id).hidden = !text; $(id).textContent = text; }
 }
 
+function wholeRoute() {
+  closer = false;
+  map?.fit(route().line, framing());
+}
+
 function choose(index) {
   if (index !== state.route) {
     state.route = index;
@@ -1075,6 +1104,7 @@ function choose(index) {
     measure();
   }
   draw();
+  if (!state.driving && !state.stop) wholeRoute();
 }
 
 function drawSettings() {
@@ -1098,6 +1128,7 @@ function drawSettings() {
 
 let map = null;
 let fitted = null; // what the map was last framed on
+let closer = false; // the map went close to a charger by itself
 const mapsKey = meta("maps-key").content;
 
 function mapMissing(text) {
@@ -1128,6 +1159,20 @@ const onMap = (found) => {
     .sort((a, b) => a.meters - b.meters);
 };
 
+/** Those that the arrows go through: the other choices for the same stop. */
+function choices(found) {
+  const others = state.place ? found.instead(state.place) : [];
+  return others.some((row) => row.id === state.stop) ? others : onMap(found);
+}
+
+/** The stop of the plan that a charger is, or could replace: the closest one. */
+function placeOf(id) {
+  const found = view(), stops = found.plan?.stops ?? [], row = found.rows.find((r) => r.id === id);
+  if (!row) return null;
+  return found.order.get(id)?.number ?? stops.map((stop, i) => ({ number: i + 1, far: Math.abs(stop.meters - row.meters) }))
+    .sort((a, b) => a.far - b.far).find(({ number }) => found.instead(number).some((r) => r.id === id))?.number ?? null;
+}
+
 /** What the bar and the sheet leave of the map. */
 const framing = () => ({
   top: wide.matches ? 40 : $("app").querySelector(".top").offsetHeight + 24, bottom: wide.matches ? 40 : $("sheet").offsetHeight + 24,
@@ -1148,10 +1193,11 @@ function drawMap(found) {
     return { id: row.id, lat: row.lat, lng: row.lng, kind, text, title: `${title(row)}, ${price}` };
   }));
   const frame = `${trip.id ?? "kept"}:${trip.destination.lat}`;
-  if (fitted !== frame && !(state.driving && fitted)) {
+  if (fitted !== frame && !state.stop && !(state.driving && fitted)) {
     fitted = frame;
+    closer = false;
     map.fit(trip.routes.flatMap((r) => r.line), framing());
-  }
+  } else if (closer && !state.stop) wholeRoute();
 }
 
 // ---------------------------------------------------------------- places
@@ -1170,6 +1216,7 @@ function openSearch() {
   searchDialog.returnValue = "";
   drawOptions(state.trip ? view() : null);
   if (!searchDialog.open) searchDialog.showModal();
+  drawGo();
   $("destination").focus();
   $("destination").select();
 }
@@ -1187,7 +1234,7 @@ for (const name of ["origin", "destination"]) {
     field = name;
     clearTimeout(typing);
     asked++;
-    searchProblem(null);
+    drawGo();
     const text = typed(name);
     if (text.length < 3) { showPlaces(suggested()); return; }
     typing = setTimeout(() => search(text), 350);
@@ -1205,7 +1252,7 @@ $("search-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const first = $("places").querySelector("button");
   if (first && undecided(field)) first.click();
-  else if (!typed("destination") || undecided("destination")) { $("destination").focus(); searchProblem("Choisis une destination."); }
+  else if (!typed("destination") || undecided("destination")) $("destination").focus();
   else if (undecided("origin")) $("origin").focus();
   else searchDialog.close("go");
 });
@@ -1228,6 +1275,21 @@ searchDialog.addEventListener("close", () => {
   state.problem = null;
   show("Calcul du trajet…");
 });
+
+let refused = false; // the browser does not give the position
+navigator.permissions?.query({ name: "geolocation" }).then((permission) => {
+  const read = () => { refused = permission.state === "denied"; drawGo(); };
+  permission.addEventListener("change", read);
+  read();
+}).catch(() => {});
+
+/** Both ends have to be known. An empty departure is the current position, when the browser gives it. */
+function drawGo() {
+  const { origin, destination } = state;
+  $("search-go").disabled = !destination || !typed("destination") || undecided("destination") || undecided("origin")
+    || (refused && !(origin && typed("origin")));
+  $("origin").placeholder = refused ? "Choisis un lieu de départ" : HERE.name;
+}
 
 function searchProblem(text) {
   $("search-error").hidden = !text;
@@ -1270,6 +1332,7 @@ function take(place) {
   $(field).value = state[field]?.name ?? "";
   showPlaces([]);
   searchProblem(null);
+  drawGo();
   const other = field === "origin" ? "destination" : "origin";
   if (undecided(other) || !typed("destination")) {
     $(other).focus(); // finds its places again
@@ -1378,12 +1441,23 @@ $("min-power").addEventListener("change", (event) => {
   if (state.trip) show("Nouvelles bornes…", { keepRoute: true });
 });
 $("stop-close").addEventListener("click", () => pick(state.stop));
-for (const [id, step] of [["stop-previous", -1], ["stop-next", 1]]) {
-  $(id).addEventListener("click", () => {
-    const along = onMap(view()), next = along[along.findIndex((row) => row.id === state.stop) + step];
-    if (next) pick(next.id);
-  });
+function step(by) {
+  const along = choices(view()), next = along[along.findIndex((row) => row.id === state.stop) + by];
+  if (!next) return;
+  pick(next.id, true);
+  closer = Boolean(map);
+  map?.approach(next, framing());
 }
+$("stop-previous").addEventListener("click", () => step(-1));
+$("stop-next").addEventListener("click", () => step(1));
+let touch = null;
+$("stop-sheet").addEventListener("touchstart", ({ touches }) => { touch = touches.length === 1 ? touches[0] : null; }, { passive: true });
+$("stop-sheet").addEventListener("touchend", ({ changedTouches: [end] }) => {
+  if (!touch) return;
+  const across = end.clientX - touch.clientX, down = end.clientY - touch.clientY;
+  touch = null;
+  if (Math.abs(across) > 50 && Math.abs(across) > 2 * Math.abs(down)) step(across < 0 ? 1 : -1);
+});
 $("leave").addEventListener("click", (event) => {
   const { plan, rows } = view();
   leadTo(event, state.trip.destination, false, leave, (plan?.stops ?? []).map((stop) => rows.find((row) => row.id === stop.id)));

@@ -21,6 +21,13 @@
     }
     addListener(name, run) { (this.handlers[name] ||= []).push(run); }
     getZoom() { return this.zoom; }
+    setZoom(zoom) {
+      this.scale *= 2 ** (zoom - this.zoom);
+      this.zoom = zoom;
+      (this.handlers.zoom_changed || []).forEach((run) => run());
+      this.draw();
+    }
+    setCenter(center) { Object.assign(this, { center, middle: null }); this.draw(); }
     draw() { for (const item of this.shown) item.draw(); }
     pixel(p) {
       const { width, height } = this.element.getBoundingClientRect(), middle = this.middle ?? { x: width / 2, y: height / 2 };
@@ -38,6 +45,8 @@
       this.center = { lat: (south + north) / 2, lng: (west + east) / 2 };
       this.scale = Math.min(height / (north - south), width / ((east - west) * 0.68));
       this.middle = { x: pad.left + width / 2, y: pad.top + height / 2 };
+      this.zoom = 6;
+      (this.handlers.zoom_changed || []).forEach((run) => run());
       this.draw();
     }
   }

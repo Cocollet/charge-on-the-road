@@ -76,12 +76,11 @@ def visit(chrome, address):
     contexts, errors = [], []
 
     def open_page(device=PHONE, theme="dark", at=address, position=START, **options):
-        options = {"service_workers": "block"} | device | options
+        options = {"service_workers": "block", "permissions": ["geolocation"]} | device | options
         context = chrome.new_context(
             locale="fr-CH",
             timezone_id="Europe/Zurich",
             geolocation=position,
-            permissions=["geolocation"],
             **options,
         )
         contexts.append(context)
@@ -170,6 +169,32 @@ def test_choosing_a_place_starts_nothing(visit):
     expect(page.locator("#routes button")).to_have_count(0)
     page.click("#search-go")
     expect(page.locator("#routes button")).to_have_count(2)
+
+
+def test_the_trip_needs_both_ends(visit):
+    page = visit()
+    go = page.locator("#search-go")
+    page.click("#search-open")
+    expect(go).to_be_disabled()
+    page.fill("#destination", "exem")
+    page.click("#places button >> nth=0")
+    expect(go).to_be_enabled()
+    page.fill("#origin", "ex")  # typed, not chosen
+    expect(go).to_be_disabled()
+    page.fill("#origin", "")
+    expect(go).to_be_enabled()
+    page.fill("#destination", "")
+    expect(go).to_be_disabled()
+
+
+def test_without_position_a_departure_is_needed(visit):
+    page = visit(permissions=[])
+    search(page)
+    expect(page.locator("#origin")).to_have_attribute("placeholder", "Choisis un lieu de départ")
+    expect(page.locator("#search-go")).to_be_disabled()
+    page.fill("#origin", "exem")
+    page.click("#places button >> nth=1")
+    expect(page.locator("#search-go")).to_be_enabled()
 
 
 def test_the_current_position_is_offered_as_departure(visit):
@@ -427,7 +452,7 @@ def test_a_battery_after_a_charge_says_which(visit):
     assert times(page) == sorted(times(page))
     for row in page.locator("#stops li").all():
         if row.locator(".level.after").count():
-            expect(row).to_contain_text("après l’arrêt")
+            expect(row).to_contain_text("si recharge à l’arrêt")
     assert page.locator("#stops .charged").count()
 
 
@@ -467,7 +492,7 @@ def test_the_map_goes_from_one_charger_to_the_next(visit, device):
     count = int(page.inner_text("#stop-place").split()[-1])
     seen = []
     for number in range(1, count + 1):
-        expect(page.locator("#stop-place")).to_have_text(f"Borne {number} sur {count}")
+        expect(page.locator("#stop-place")).to_contain_text(f"orne {number} sur {count}")
         expect(page.locator(".pin.picked i")).to_be_visible()
         pin, sheet = page.evaluate(
             """() => [".pin.picked i", "#sheet"].map((name) => {
@@ -480,9 +505,90 @@ def test_the_map_goes_from_one_charger_to_the_next(visit, device):
         if number < count:
             page.click("#stop-next")
     expect(page.locator("#stop-next")).to_be_disabled()
-    assert count > 2 and len(set(seen)) == count
+    assert count > 1 and len(set(seen)) == count
+    assert page.locator(".map.near").count()  # close to it, not the whole trip
     page.click("#stop-close")
     expect(page.locator(".pin.picked")).to_have_count(0)
+    expect(page.locator(".map.near")).to_have_count(0)
+
+
+def read_choices(page, number):
+    """What the arrows go through from one stop of the plan: names and buttons."""
+    page.locator(".pin.planned", has_text=re.compile(f"^{number} ·")).click()
+    for way in ("next", "previous"):
+        while page.locator(f"#stop-{way}").is_enabled():
+            page.click(f"#stop-{way}")
+            settle(page)
+    found = {}
+    while True:
+        assert page.inner_text("#stop-place").startswith(f"Arrêt {number} · borne")
+        found[page.inner_text("#stop-card .place")] = page.inner_text("#stop-card .button")
+        if page.locator("#stop-next").is_disabled():
+            return found
+        page.click("#stop-next")
+        settle(page)
+
+
+def test_the_arrows_stay_on_the_same_stop(visit):
+    page = visit(COMPUTER)
+    plan(page)
+    advised = page.locator("#plan-stops .name").all_inner_texts()
+    for number in (1, 2):
+        others = {k: v for k, v in read_choices(page, number).items() if v != "Retirer cet arrêt"}
+        assert others and set(others.values()) == {f"Remplacer l’arrêt {number} par celui-ci"}
+        assert not any(name.split(",")[0] in stop for name in others for stop in advised)
+        while "Remplacer" not in page.inner_text("#stop-card .button"):
+            page.click("#stop-previous")
+        name = page.inner_text("#stop-card .place").split(",")[0]
+        page.click("#stop-card .button")
+        stops = page.locator("#plan-stops .name").all_inner_texts()
+        assert name in stops[number - 1]
+        assert stops[: number - 1] + stops[number:] == advised[: number - 1] + advised[number:]
+        page.click("text=Revenir aux arrêts conseillés")
+        settle(page)
+
+
+def test_a_finger_goes_from_one_charger_to_the_next(visit):
+    page = visit()
+    plan(page)
+    page.locator(".pin.planned").first.click()
+    settle(page)
+    box = page.locator("#stop-sheet").bounding_box()
+    before = page.inner_text("#stop-place")
+    finger = page.context.new_cdp_session(page)
+
+    def swipe(start, end):
+        y = box["y"] + 100
+        finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": start, "y": y}]})
+        for x in ((start + end) / 2, end):
+            finger.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y}]})
+        finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    swipe(300, 100)
+    expect(page.locator("#stop-place")).not_to_have_text(before)
+    settle(page)
+    assert page.locator("#stop-sheet").bounding_box() == box  # the same size whatever the text
+    swipe(100, 300)
+    expect(page.locator("#stop-place")).to_have_text(before)
+
+
+def test_choosing_a_route_shows_it_whole(visit):
+    page = visit()
+    plan(page)
+    page.click(".pin.planned")
+    page.click("#stop-next")
+    expect(page.locator(".map.near")).to_have_count(1)
+    page.click("#stop-close")
+    expect(page.locator(".map.near")).to_have_count(0)
+    page.click("#routes [aria-pressed=false]")
+    settle(page)
+    for end in page.locator(".pin.end i").all():
+        dot, sheet, top = (
+            end.bounding_box(),
+            page.locator("#sheet").bounding_box(),
+            page.locator(".top").bounding_box(),
+        )
+        assert top["y"] + top["height"] < dot["y"] and dot["y"] + dot["height"] < sheet["y"]
 
 
 def test_what_is_around_does_not_wait_for_a_precise_position(visit):

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  Odometer, addReading, afterPlan, aroundTime, batteryNow, byPrice, chargeSeconds, consumption, feesCost, inWeather, makeLine, markCheapest, markExtraCharges, planCharges, preferCar, priceAt,
+  Odometer, addReading, afterPlan, aroundTime, batteryNow, byPrice, chargeSeconds, consumption, feesCost, inWeather, insteadOf, makeLine, markCheapest, markExtraCharges, planCharges, preferCar, priceAt,
   project, sameRoute, secondsAt, sharedPlace, sortOut, upcoming, whyNoPlan,
 } from "../../chargeontheroad/static/engine.js";
 
@@ -155,7 +155,7 @@ test("the price is the one at the time of arrival, charges made before included"
   const rows = upcoming({ stops: [{ ...night, id: "a", alongM: 100000 }, { ...night, id: "b", alongM: 180000 }], profile: [[0, 0], [360000, 14400]] }, 0, 60, 29, 15, 0);
   assert.deepEqual(rows.map((r) => r.price), [0.59, 0.22]);
   const first = { id: "a", meters: 100000, detourSeconds: 0, to: 100, spent: 3000 };
-  const near = upcoming({ stops: [{ ...night, id: "a", alongM: 100000 }, { ...night, id: "b", alongM: 170000 }], profile: [[0, 0], [360000, 14400]] }, 0, 60, 29, 15, 0);
+  const near = upcoming({ stops: [{ ...night, id: "a", alongM: 100000 }, { ...night, id: "b", alongM: 170000 }], profile: [[0, 0], [360000, 14400]] }, 0, 52, 29, 15, 0);
   const [, later] = afterPlan(near, { stops: [first] }, 29, 0);
   assert.deepEqual([near[1].price, later.price, later.wait, Math.round(later.recharged)], [0.59, 0.22, 3000, 80]);
 });
@@ -217,7 +217,9 @@ test("sorts out what is out of reach and what is too far from the route", () => 
 
 test("the battery to keep at a charger decides what is within reach", () => {
   const rows = upcoming(trip(stop("fine", 50, 0.5), stop("tight", 60, 0.3)), 0, 31, 29, 15);
-  assert.deepEqual(sortOut(rows, 5).reachable.map((r) => r.id), ["fine"]);
+  assert.deepEqual(sortOut(rows, 5).reachable.map((r) => [r.id, r.tight]), [["fine", false], ["tight", true]]);
+  const far = upcoming(trip(stop("far", 95, 0.3)), 0, 31, 29, 15);
+  assert.deepEqual(sortOut(far, 5).reachable, []);
 });
 
 test("by price: unknown ones last, out of order ones after", () => {
@@ -245,4 +247,20 @@ test("around a time: that time, the closest ones when there is none, then one st
   assert.deepEqual([none.empty, none.from, none.to, none.further], [true, -45 * min, 95 * min, null]);
   const nothing = aroundTime([], quarter);
   assert.deepEqual([nothing.empty, nothing.earlier, nothing.further], [true, null, null]);
+});
+
+test("a stop is only exchanged for a charger between its neighbours, within reach on both sides", () => {
+  const at = (id, km) => ({ id, meters: km * 1000, detourSeconds: 0 });
+  const rows = [at("early", 50), at("one", 200), at("near", 230), at("far", 290), at("gone", 330), at("two", 450), at("late", 480)];
+  const plan = { stops: [{ ...at("one", 200), to: 100 }, { ...at("two", 450), to: 100 }] };
+  const ids = (number) => insteadOf(number, rows, plan, 600000, 100, 30, { atStop: 15, atEnd: 15, most: 100 }).map((row) => row.id);
+  assert.deepEqual(ids(1), ["one", "near", "far"]); // from "early", "two" is too far; "gone" is out of reach
+  assert.deepEqual(ids(2), ["gone", "two", "late"]);
+});
+
+test("a charger just below the level to keep is shown, and taken only when asked for", () => {
+  const rows = upcoming(trip({ ...stop("one", 50, 0.5), powerKw: 300 }, { ...stop("two", 100, 0.5), powerKw: 300 }), 0, 40, 30, 15);
+  assert.deepEqual(rows.map((row) => [row.id, row.low, row.tight]), [["one", false, false], ["two", true, true]]);
+  const plan = (required) => planCharges(rows, 200000, 40, 30, { atStop: 15, atEnd: 15, most: 100, required })?.stops.map((s) => s.id);
+  assert.deepEqual([plan([]), plan(["two"])], [["one"], ["two"]]);
 });

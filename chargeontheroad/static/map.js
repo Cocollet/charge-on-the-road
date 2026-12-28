@@ -16,6 +16,7 @@ export function loadGoogle(key) {
   return loading;
 }
 
+const CLOSE_ZOOM = 12;
 const NEAR_ZOOM = 9; // from here, every charger shows its price
 
 export class TripMap {
@@ -80,6 +81,13 @@ export class TripMap {
     const bounds = new window.google.maps.LatLngBounds();
     for (const [lat, lng] of points) bounds.extend({ lat, lng });
     this.map.fitBounds(bounds, padding);
+  }
+
+  /** Close enough to see where a charger is, in the middle of what is left of the map. */
+  approach({ lat, lng }, { top, bottom, left, right }) {
+    this.map.setZoom(Math.max(this.map.getZoom(), CLOSE_ZOOM));
+    this.map.setCenter({ lat, lng });
+    this.map.panBy((right - left) / 2, (bottom - top) / 2);
   }
 
   /** Moves the map only when this charger is hidden, by its edge or under the sheet. */

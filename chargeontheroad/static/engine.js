@@ -150,6 +150,9 @@ export function feesCost(row, minutes) {
   return total * (row.euros ?? 1);
 }
 
+/** Below the level to keep, but the car gets there: shown as such, and possible for who asks for it. */
+export const LEAST = 5;
+
 /** The chargers ahead, in the order they are met. `start`: when the car leaves where it is, in ms. */
 export function upcoming(route, alongM, percent, per100km, atStop, start = 0) {
   const now = secondsAt(route.profile, alongM);
@@ -162,7 +165,8 @@ export function upcoming(route, alongM, percent, per100km, atStop, start = 0) {
       const arrival = percent === null ? null : percent - used(meters, detour, per100km);
       return {
         ...stop, ...priceAt(stop, start + seconds * 1000), meters, seconds, arrival, wait: 0,
-        low: arrival !== null && Math.round(arrival) < atStop, cheapest: false, extraCharges: 0,
+        low: arrival !== null && Math.round(arrival) < atStop,
+        tight: arrival !== null && Math.round(arrival) < atStop && arrival >= LEAST, cheapest: false, extraCharges: 0,
       };
     });
 }
@@ -173,7 +177,7 @@ export function afterPlan(rows, plan, per100km, start) {
   if (!plan?.stops.length) return rows;
   return rows.map((row) => {
     const before = plan.stops.filter((stop) => stop.meters < row.meters && stop.id !== row.id);
-    if (!before.length || (!row.low && !plan.stops.some((stop) => stop.id === row.id))) return row;
+    if (!before.length || ((!row.low || row.tight) && !plan.stops.some((stop) => stop.id === row.id))) return row;
     const last = before[before.length - 1];
     const wait = before.reduce((sum, stop) => sum + stop.spent, 0);
     const recharged = last.to - used(row.meters - last.meters, (last.detourSeconds + row.detourSeconds) / 2, per100km);
@@ -207,6 +211,17 @@ function chargesAfter(rows, totalM, per100km, { atStop, atEnd, most }) {
   return after;
 }
 
+/** The chargers that could take the place of one stop of the plan (`number`, from 1), the others staying as
+    they are: reached from the stop before, and leading to the one after. */
+export function insteadOf(number, rows, plan, totalM, percent, per100km, { atStop, atEnd, most }) {
+  const { stops } = plan, from = stops[number - 2] ?? { meters: 0, detourSeconds: 0, to: percent };
+  const to = stops[number] ?? { meters: totalM, detourSeconds: 0 };
+  const left = (level, a, b) => level - used(b.meters - a.meters, (a.detourSeconds + b.detourSeconds) / 2, per100km);
+  return rows.filter((row) => row.id === stops[number - 1].id || (!stops.some((stop) => stop.id === row.id)
+    && row.meters > from.meters && row.meters < to.meters
+    && left(from.to, from, row) >= Math.min(atStop, LEAST) && left(most, row, to) >= (stops[number] ? atStop : atEnd)));
+}
+
 /** The cheapest charger within reach, among those that do not add a stop to the trip. */
 export function markCheapest(rows) {
   const eligible = rows.filter((row) => !row.low && !row.down && row.price !== null && !row.extraCharges);
@@ -219,8 +234,8 @@ export function markCheapest(rows) {
 export function sortOut(rows, maxDetourMin) {
   const kept = rows.filter((row) => row.detourSeconds <= maxDetourMin * 60 + 30);
   const hidden = rows.filter((row) => !kept.includes(row));
-  const reachable = kept.filter((row) => !row.low);
-  const later = kept.filter((row) => row.low);
+  const reachable = kept.filter((row) => !row.low || row.tight);
+  const later = kept.filter((row) => row.low && !row.tight);
   return { kept, reachable, later, hidden };
 }
 
@@ -292,7 +307,7 @@ export function planCharges(rows, totalM, percent, per100km, { atStop, atEnd, mo
         const gap = meters[j] - meters[i];
         if (target - used(gap, 0, per100km) < lowest) break;
         const arrival = Math.floor(target - used(gap, (detour[i] + detour[j]) / 2, per100km));
-        if (arrival >= (j === end ? 1 : atStop)) {
+        if (arrival >= (j === end ? 1 : wanted[j] ? Math.min(atStop, LEAST) : atStop)) {
           const at = j * size + arrival;
           if (spent < cost[at]) { cost[at] = spent; from[at] = i * size + level; left[at] = target; }
         }
