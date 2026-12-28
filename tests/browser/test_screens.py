@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 pytest.importorskip("playwright", reason="browser tests: uv run --group browser pytest tests/browser")
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
 ROOT = Path(__file__).parents[2]
 FAKE_MAPS = (Path(__file__).parent / "fake_google_maps.js").read_text()
@@ -34,73 +34,32 @@ KEEP_LINKS = """document.addEventListener("click", (event) => {
 });"""
 
 
-def serve(code: Path, data: Path):
+def free_port() -> int:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
-    env = os.environ | {"COTR_DEMO": "1", "GOOGLE_MAPS_BROWSER_KEY": "demo", "COTR_DATA_DIR": str(data)}
-    command = [sys.executable, "-m", "uvicorn", "--factory", "chargeontheroad.app:create_app"]
-    server = subprocess.Popen(  # noqa: S603
-        [*command, "--port", str(port), "--log-level", "warning"], cwd=code, env=env
-    )
+        return free.getsockname()[1]
+
+
+def wait_for(server: subprocess.Popen, port: int) -> str:
     address = f"http://localhost:{port}"
-    for _ in range(100):
+    for _ in range(150):
         try:
             httpx.get(f"{address}/health")
-            return server, address
+            return address
         except httpx.HTTPError:
             time.sleep(0.1)
     server.kill()
     raise RuntimeError("the server did not start")
 
 
-@pytest.fixture(scope="session")
-def address(tmp_path_factory):
-    server, address = serve(ROOT, tmp_path_factory.mktemp("data"))
-    yield address
-    server.kill()
-
-
-@pytest.fixture(scope="session")
-def chrome():
-    path = os.environ.get("CHROME") or shutil.which("google-chrome")
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=path)
-        yield browser
-        browser.close()
-
-
-@pytest.fixture
-def visit(chrome, address):
-    """Opens the application; at the end, no page may have met an error."""
-    contexts, errors = [], []
-
-    def open_page(device=PHONE, theme="dark", at=address, position=START, **options):
-        options = {"service_workers": "block", "permissions": ["geolocation"]} | device | options
-        context = chrome.new_context(
-            locale="fr-CH",
-            timezone_id="Europe/Zurich",
-            geolocation=position,
-            **options,
-        )
-        contexts.append(context)
-        context.set_default_timeout(8000)
-        context.add_cookies([{"name": "cc-theme", "value": theme, "url": at}])
-        context.add_init_script(KEEP_LINKS)
-        context.route(
-            "https://maps.googleapis.com/**",
-            lambda route: route.fulfill(body=FAKE_MAPS, content_type="text/javascript"),
-        )
-        page = context.new_page()
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        page.on("console", lambda message: message.type == "error" and errors.append(message.text))
-        page.goto(at)
-        return page
-
-    yield open_page
-    for context in contexts:
-        context.close()
-    assert errors == []
+def serve(code: Path, data: Path):
+    port = free_port()
+    env = os.environ | {"COTR_DEMO": "1", "GOOGLE_MAPS_BROWSER_KEY": "demo", "COTR_DATA_DIR": str(data)}
+    command = [sys.executable, "-m", "uvicorn", "--factory", "chargeontheroad.app:create_app"]
+    server = subprocess.Popen(  # noqa: S603
+        [*command, "--port", str(port), "--log-level", "warning"], cwd=code, env=env
+    )
+    return server, wait_for(server, port)
 
 
 def settle(page):
