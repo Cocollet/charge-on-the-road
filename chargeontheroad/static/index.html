@@ -54,6 +54,7 @@
       <div class="segmented" id="views" role="group" aria-label="Affichage">
         <button type="button" data-view="map">Carte</button><button type="button" data-view="list">Liste</button>
       </div>
+      <button type="button" class="around-open" id="around-open"></button>
       <select id="min-power" aria-label="Puissance minimale">
         <option value="50">50 kW et plus</option><option value="100">100 kW et plus</option>
         <option value="150">150 kW et plus</option><option value="250">250 kW et plus</option>
@@ -78,7 +79,9 @@
     </div>
     <p class="hint" id="detour-note" hidden></p>
     <p class="empty" id="empty"></p>
+    <button type="button" class="more" id="earlier" hidden>Plus tôt</button>
     <ol class="stops" id="stops"></ol>
+    <button type="button" class="more" id="further" hidden>Plus tard</button>
     <details class="group" id="later" hidden><summary><span></span><small></small><svg aria-hidden="true"><use href="#icon-chevron"/></svg></summary><ol class="stops"></ol></details>
     <details class="group" id="hidden-stops" hidden><summary><span>Détour trop long</span><small></small><svg aria-hidden="true"><use href="#icon-chevron"/></svg></summary><ol class="stops"></ol></details>
     <p class="muted" id="sources" hidden>Google Maps · Commodités : © contributeurs OpenStreetMap</p>
@@ -86,7 +89,12 @@
 
   <footer class="sheet" id="sheet" hidden>
     <section id="stop-sheet" aria-label="Borne choisie" hidden>
-      <button type="button" class="icon-button plain" id="stop-close" aria-label="Fermer"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
+      <div class="stop-bar">
+        <button type="button" class="icon-button plain" id="stop-previous" aria-label="Borne précédente"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
+        <small id="stop-place"></small>
+        <button type="button" class="icon-button plain" id="stop-next" aria-label="Borne suivante"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
+        <button type="button" class="icon-button plain" id="stop-close" aria-label="Fermer"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
+      </div>
       <div class="stops" id="stop-card"></div>
     </section>
     <section id="trip-sheet" aria-label="Choix du trajet">
@@ -148,8 +156,17 @@
 
 <dialog id="nav-dialog" closedby="any" aria-labelledby="nav-title">
   <h2 id="nav-title">Ouvrir avec</h2>
+  <label class="check" id="with-stops-line"><input type="checkbox" id="with-stops">Avec les arrêts du trajet</label>
   <a class="button secondary" id="open-waze" target="_blank" rel="noopener">Waze</a>
   <a class="button secondary" id="open-google" target="_blank" rel="noopener">Google Maps</a>
+</dialog>
+
+<dialog id="around-dialog" closedby="any" aria-labelledby="around-title">
+  <form method="dialog">
+    <h2 id="around-title">Commodités sur place</h2>
+    <div id="around-choices"></div>
+    <button type="submit" class="button primary">OK</button>
+  </form>
 </dialog>
 
 <dialog id="battery-dialog" closedby="any" aria-labelledby="battery-dialog-title">

@@ -224,6 +224,21 @@ export function sortOut(rows, maxDetourMin) {
   return { kept, reachable, later, hidden };
 }
 
+/** What to show around a time wanted. `offs`: how far from it each charger is met, in ms and in order.
+    Nothing there: up to the closest one on each side. `earlier` and `further`: the next bound on that side,
+    one more step or as far as the next charger; null when there is none left. */
+export function aroundTime(offs, { from, to }) {
+  const step = 30 * 60000, margin = 5 * 60000; // traffic and exact detours move the times a little
+  const before = (bound) => offs.findLast((off) => off < bound), after = (bound) => offs.find((off) => off > bound);
+  const empty = !offs.some((off) => off >= from && off <= to);
+  if (empty) [from, to] = [(before(from) ?? from + margin) - margin, (after(to) ?? to - margin) + margin];
+  const earlier = before(from), further = after(to);
+  return {
+    from, to, empty, earlier: earlier === undefined ? null : Math.min(earlier - margin, from - step),
+    further: further === undefined ? null : Math.max(further + margin, to + step),
+  };
+}
+
 export function byPrice(rows) {
   const group = (row) => (row.down ? 2 : 0) + (row.extraCharges ? 1 : 0);
   return [...rows].sort((a, b) => group(a) - group(b) || (a.price ?? 99) - (b.price ?? 99) || a.meters - b.meters);

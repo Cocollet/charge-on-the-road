@@ -1,5 +1,5 @@
 import {
-  Odometer, addReading, afterPlan, batteryNow, byPrice, consumption, distance, inWeather, makeLine, markCheapest, markExtraCharges,
+  Odometer, addReading, afterPlan, aroundTime, batteryNow, byPrice, consumption, distance, inWeather, makeLine, markCheapest, markExtraCharges,
   planCharges, preferCar, project, sameRoute, secondsAt, sharedPlace, sortOut, upcoming, whyNoPlan,
 } from "./engine.js";
 import { TripMap, loadGoogle } from "./map.js";
@@ -14,11 +14,13 @@ const BATTERY_MS = 2 * 60 * 1000; // the server asks the car every ten minutes a
 const STATUS_MS = 5 * 60 * 1000;
 const OFF_ROUTE_M = 300;
 const AT_STOP_M = 500;
-const AROUND_MS = 15 * 60000; // « in an hour »: a quarter of an hour more or less
+const AROUND_MS = 15.5 * 60000; // « in an hour »: a quarter of an hour more or less, as rounded on the screen
+const AROUND = { from: -AROUND_MS, to: AROUND_MS };
 const KEEP_MS = 30 * 24 * 3600 * 1000;
 const RESUME_MS = 12 * 3600 * 1000;
 const DEFAULTS = {
   minPowerKw: 150, maxDetourMin: 5, atStop: 15, atEnd: 15, chargeTo: 100, roadView: "list", sort: "time", followCar: true,
+  around: [], withStops: false,
 };
 const NO_OPTIONS = { departure: null, startWith: null, arriveWith: null };
 
@@ -40,6 +42,7 @@ const state = {
   unfolded: false, // on a phone: the stops of the route chosen, under it
   stopAt: null, // when the person wants to stop, in ms
   stopIn: "", // the choice made for it, in minutes
+  window: null, // {from, to}: what the list shows around that time, in ms
   stop: null, // id of the charger opened
   find: "",
   status: new Map(), // free points, by charger
@@ -335,18 +338,27 @@ async function measure(ids = null) {
   lookAround();
 }
 
-/** What there is around the chargers shown. */
+const looking = new Set(); // chargers whose surroundings are being asked for
+
+/** What there is around the chargers shown; around all of them when that decides which ones to show. */
 async function lookAround() {
-  const { reachable, later, order } = view();
-  const around = [...order.keys(), ...[...reachable, ...later].map((row) => row.id), state.stop]
-    .filter((id, i, all) => id && all.indexOf(id) === i && !state.amenities.has(id)).slice(0, 80);
-  if (!around.length) return;
-  try {
-    const { amenities } = await api("/api/amenities", { ids: around });
-    for (const [id, found] of Object.entries(amenities)) state.amenities.set(id, found);
+  const { reachable, later, order, kept, rows } = view(), chosen = state.settings.around.length > 0;
+  const around = [...order.keys(), ...[...reachable, ...later, ...(chosen ? [...kept, ...rows] : [])].map((row) => row.id), state.stop]
+    .filter((id, i, all) => id && all.indexOf(id) === i && !state.amenities.has(id) && !looking.has(id)).slice(0, chosen ? 240 : 80);
+  for (const id of around) looking.add(id);
+  for (let i = 0; i < around.length; i += 80) {
+    const ids = around.slice(i, i + 80);
+    try {
+      const { amenities } = await api("/api/amenities", { ids });
+      for (const [id, found] of Object.entries(amenities)) state.amenities.set(id, found);
+    } catch { /* nice to have only */ }
+    for (const id of ids) looking.delete(id);
     draw();
-  } catch { /* nice to have only */ }
+  }
 }
+
+/** Has around it all that the person looks for. */
+const suits = (row) => state.settings.around.every((symbol) => AMENITIES.some(([kind, of]) => of === symbol && state.amenities.get(row.id)?.[kind]));
 
 /** Free points: for the stops planned first, then the others in the order they are met. */
 async function readStatus() {
@@ -404,7 +416,9 @@ async function refreshIfNeeded() {
   draw();
 }
 
-function leave() {
+/** `stops`: those given to the navigation, which the plan then keeps. */
+function leave(stops = []) {
+  if (stops.length) state.mine.add = [...new Set([...state.mine.add, ...stops.map((row) => row.id)])];
   // On the road, only the real position, time and battery count
   if (state.origin || state.options.departure) state.nextRefresh = 0;
   Object.assign(state.options, { departure: null, startWith: null });
@@ -490,12 +504,18 @@ function view(index = state.route, mine = state.mine) {
   // Nobody charges a battery that is nearly full: such a charger is only noise, unless asked for by name
   const tooFull = (row) => !state.stopAt && !order.has(row.id) && row.id !== state.stop && ((row.low ? row.recharged : row.arrival) ?? 0) > chargeTo - 20;
   const useless = rows.filter(tooFull);
-  const { kept, hidden } = sortOut(rows.filter((row) => !useless.includes(row)), maxDetourMin);
+  let { kept, hidden } = sortOut(rows.filter((row) => !useless.includes(row)), maxDetourMin);
   let { reachable, later } = sortOut(markExtraCharges(kept, left, level, per100, levels), maxDetourMin);
   const every = [...reachable, ...later, ...hidden, ...useless];
-  if (state.stopAt) { // the whole way in one list: the time only tells where to look
-    reachable = [...reachable, ...later].map((row) => ({ ...row, off: Math.abs(start + row.seconds * 1000 - state.stopAt) }));
-    later = [];
+  const suited = (list) => list.filter((row) => row.id === state.stop || suits(row));
+  [reachable, later, hidden] = [reachable, later, hidden].map(suited);
+  let around = null;
+  if (state.stopAt) { // only the chargers met about then, whatever the order of the list
+    const off = (row) => start + row.seconds * 1000 - state.stopAt;
+    const all = [...reachable, ...later].filter((row) => !row.low || row.recharged > atStop).sort((a, b) => a.seconds - b.seconds);
+    around = aroundTime(all.map(off), state.window);
+    const inside = (row) => row.id === state.stop || (off(row) >= around.from && off(row) <= around.to);
+    [reachable, later, hidden] = [all.filter(inside), [], hidden.filter(inside)];
   } else { // when it has to be: not on a battery still half full, nor where it costs one more charge
     const right = reachable.filter((row) => order.has(row.id) || row.id === state.stop || (!row.extraCharges && (row.arrival ?? 0) <= 50));
     if (right.length) reachable = right;
@@ -505,7 +525,7 @@ function view(index = state.route, mine = state.mine) {
     : mine.add.length && planCharges(all.filter((row) => usable(row) && !mine.add.includes(row.id)), left, level, per100, levels) ? { kind: "mine" }
       : whyNoPlan(all.filter(usable), left, level, per100, levels);
   const seconds = r.seconds === null ? null : r.seconds - secondsAt(r.profile, alongM); // driving only, without the stops
-  return { rows: every, useless, kept, reachable, later, hidden, plan, why, order, left, seconds, start };
+  return { rows: every, useless, kept, reachable, later, hidden, around, plan, why, order, left, seconds, start };
 }
 
 /** What touching « Ajouter » would do for a charger that is not in the plan. */
@@ -559,6 +579,10 @@ const AMENITIES = [
   ["food", "food", "Restauration"], ["cafe", "cafe", "Café"], ["bakery", "cafe", "Boulangerie"], ["shop", "shop", "Magasin"],
   ["toilets", "toilets", "Toilettes"], ["playground", "playground", "Jeux pour enfants"], ["hotel", "hotel", "Hôtel"],
 ];
+const AROUND_CHOICES = [
+  ["food", "Restauration"], ["cafe", "Café ou boulangerie"], ["shop", "Magasin"], ["toilets", "Toilettes"],
+  ["playground", "Jeux pour enfants"], ["hotel", "Hôtel"],
+];
 const tilde = () => (state.approximate ? "~" : "");
 
 /** Replaces only what changed: a button is not rebuilt under the finger, the list does not jump. */
@@ -574,6 +598,7 @@ function sync(parent, wanted) {
 const screen = () => (state.finding ? "list" : state.driving ? state.settings.roadView : "map");
 
 function draw() {
+  if (renewed()) return;
   state.drawnAt = Date.now();
   const { settings, trip } = state;
   if (state.stopAt && Date.now() > state.stopAt + AROUND_MS) state.stopAt = null; // gone by
@@ -586,6 +611,10 @@ function draw() {
   $("find-trip").hidden = mode !== "plan";
   for (const button of $("views").children) button.setAttribute("aria-pressed", String(button.dataset.view === shown));
   $("min-power").value = settings.minPowerKw;
+  const looked = AROUND_CHOICES.filter(([symbol]) => settings.around.includes(symbol));
+  sync($("around-open"), (looked.length ? looked : [["cafe"]]).map(([symbol]) => icon(symbol)));
+  $("around-open").classList.toggle("on", looked.length > 0);
+  $("around-open").setAttribute("aria-label", `Commodités : ${looked.map(([, label]) => label.toLowerCase()).join(", ") || "toutes les bornes"}`);
   $("max-detour").value = settings.maxDetourMin;
   $("battery-value").textContent = level ? `${level.estimated ? "~" : ""}${percent(level.percent)}` : "? %";
   $("battery-icon").setAttribute("href", level?.source === "car" ? "#icon-car" : "#icon-hand");
@@ -630,8 +659,10 @@ function tripNote() {
 function drawList(found) {
   $("list-head").hidden = $("sources").hidden = !found;
   const results = found && state.finding && (state.find.trim().length > 1 || !state.driving) ? findAlong(state.find) : null;
-  const alone = found && !results && !found.reachable.length;
-  $("empty").hidden = Boolean(found) && !alone && !(results && !results.length);
+  const alone = found && !results && !found.reachable.length, none = !results && found?.around?.empty;
+  $("empty").hidden = Boolean(found) && !alone && !none && !(results && !results.length);
+  $("earlier").hidden = Boolean(results) || !found?.around?.earlier;
+  $("further").hidden = Boolean(results) || !found?.around?.further;
   $("empty").textContent = results ? (state.find.trim().length > 1 ? "Aucune borne de ce nom sur le trajet." : "") : emptyText(found);
   $("detour-note").hidden = !found || !state.trip.limited || Boolean(results);
   $("detour-note").textContent = `${state.trip?.limited ?? ""} Les détours avec ~ sont estimés.`;
@@ -649,9 +680,7 @@ function drawList(found) {
     return;
   }
   const sorted = state.settings.sort === "price" ? byPrice : (rows) => rows;
-  // By price, the chargers met at the right time come first
-  const [inTime, others] = [found.reachable.filter((row) => onTime(row)), found.reachable.filter((row) => !onTime(row))];
-  sync($("stops"), [...(state.settings.sort === "price" ? [...byPrice(inTime), ...byPrice(others)] : found.reachable)].map((row) => line(row, found)));
+  sync($("stops"), sorted(found.reachable).map((row) => line(row, found)));
   $("later").querySelector("summary span").textContent = found.reachable.length ? "Après une recharge" : "Plus loin, ou trop juste";
   for (const [id, rows] of [["later", found.later], ["hidden-stops", found.hidden]]) {
     $(id).hidden = !rows.length;
@@ -662,8 +691,6 @@ function drawList(found) {
   if (alone && !$("later").dataset.opened) { $("later").open = true; $("later").dataset.opened = "yes"; }
   if (!alone && $("later").dataset.opened) { $("later").open = false; delete $("later").dataset.opened; }
 }
-
-const onTime = (row) => !state.stopAt || row.off <= AROUND_MS;
 
 /** « Arrêt quand il faut », or a delay that shrinks as the car goes on. */
 function drawStopIn(results) {
@@ -678,17 +705,15 @@ function drawStopIn(results) {
   select.value = stopAt ? stopIn : "";
 }
 
-/** Brings the list to the first charger met at the time chosen, or to the closest one. */
-function showOnTime() {
-  const { reachable } = view(), list = $("list");
-  const first = reachable.find((row) => onTime(row)) ?? [...reachable].sort((a, b) => a.off - b.off)[0];
-  const item = state.stopAt && state.settings.sort === "time" && first && list.querySelector(`[data-stop="${CSS.escape(first.id)}"]`);
-  list.scrollTop = item ? list.scrollTop + item.getBoundingClientRect().top - list.getBoundingClientRect().top - $("list-head").offsetHeight : 0;
-}
-
 function emptyText(found) {
   if (state.busy && !found) return state.busy;
   if (!found) return "Choisis une destination pour voir les bornes du trajet.";
+  const looked = state.settings.around.length > 0;
+  if (looked && looking.size) return "Recherche des commodités…";
+  if (looked && found.kept.length && !found.kept.some((row) => state.amenities.has(row.id))) return "Commodités introuvables pour l’instant.";
+  const which = looked ? "Aucune borne avec ces commodités" : "Aucune borne";
+  if (found.around?.empty) return `${which} à cette heure-là${found.reachable.length ? ". Les plus proches :" : ", ni avant ni après."}`;
+  if (looked && !found.later.length && found.kept.length) return `${which} sur ce trajet.`;
   if (!found.later.length && found.useless.length) return `Aucune borne utile pour l’instant : la batterie sera encore au-dessus de ${percent(state.settings.chargeTo - 20)}.`;
   if (!found.later.length) return found.hidden.length ? "Toutes les bornes du trajet demandent un détour plus long." : "Aucune borne connue sur ce trajet.";
   const text = found.why ? reasonText(found.why, state.driving) : `Aucune borne avec ${percent(state.settings.atStop)} à l’arrivée`;
@@ -730,7 +755,7 @@ function resultLine({ stop, routes }) {
 
 /** One charger: a line to touch, and all there is to know when it is open. */
 function line(row, found) {
-  const item = make("li", null, [row.id === state.stop && "open", !onTime(row) && "off"].filter(Boolean).join(" ")), button = make("button", null, "head");
+  const item = make("li", null, row.id === state.stop ? "open" : ""), button = make("button", null, "head");
   item.dataset.stop = row.id;
   button.type = "button";
   button.setAttribute("aria-expanded", String(row.id === state.stop));
@@ -752,6 +777,9 @@ function summary(row, { order }) {
   const info = make("span", `${row.powerKw} kW · `, "info"), free = availability(row, row.status);
   info.append(make("span", free.text, free.bad ? "bad" : ""), ` · ${access(row)}`);
   if (row.extraCharges) info.append(make("span", row.extraCharges === Infinity ? "trop tôt" : `+${plural(row.extraCharges, "recharge", "recharges")}`, "extra"));
+  // The battery is then the one left after charging at an earlier stop of the plan
+  const charged = !planned && row.low && row.recharged > 0 ? [...order.values()].filter((stop) => stop.meters < row.meters).length : 0;
+  if (charged) info.append(make("span", `après l’arrêt ${charged}`, "charged"));
   const around = state.amenities.get(row.id) ?? {}, icons = make("span", null, "icons");
   for (const symbol of new Set(AMENITIES.filter(([kind]) => around[kind]).map(([, symbol]) => symbol))) icons.append(icon(symbol));
   if (icons.children.length) info.append(icons);
@@ -843,6 +871,7 @@ function pick(id) {
   state.stop = opening ? id : null;
   draw();
   if (opening) measure([id]);
+  if (opening && map && !$("stop-sheet").hidden) map.reveal(id, framing());
   const item = find();
   if (!item || !list.offsetHeight) return;
   const group = item.closest("details");
@@ -855,21 +884,35 @@ function pick(id) {
 }
 
 /** The links each app documents: the neutral one of Android only shows a point, or nothing at all.
-    `start`: guide at once; else Google Maps shows its routes first, to pick the one wanted. */
+    `start`: guide at once; else Google Maps shows its routes first, to pick the one wanted.
+    `stops`: on the way, for Google Maps only. Waze takes a single place. */
 const APPS = {
   waze: ({ lat, lng }) => `https://waze.com/ul?ll=${lat},${lng}&navigate=yes`,
-  google: ({ lat, lng }, start) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving${start ? "&dir_action=navigate" : ""}`,
+  google: ({ lat, lng }, start, stops = []) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving${start ? "&dir_action=navigate" : ""}${stops.length ? `&waypoints=${encodeURIComponent(stops.map((stop) => `${stop.lat},${stop.lng}`).join("|"))}` : ""}`,
 };
 
 /** A link that leads somewhere: asks which app on a phone, opens Google Maps on a computer. `then` runs once
-    an app has been opened. */
-function leadTo(event, place, start, then) {
-  if (!/Android/i.test(navigator.userAgent)) { setTimeout(then, 300); return; }
+    an app has been opened, with the stops given to it. `stops`: those of the plan, on demand. */
+function leadTo(event, place, start, then, stops = []) {
+  if (!/Android/i.test(navigator.userAgent)) { setTimeout(() => then([]), 300); return; }
   event.preventDefault();
-  for (const [app, link] of Object.entries(APPS)) {
-    $(`open-${app}`).href = link(place, start);
-    $(`open-${app}`).onclick = () => setTimeout(() => { $("nav-dialog").close(); then(); }, 300);
-  }
+  const prepare = () => {
+    const given = $("with-stops").checked ? stops : [];
+    $("open-waze").href = APPS.waze(given[0] ?? place);
+    $("open-waze").textContent = given.length ? "Waze, jusqu’à l’arrêt 1" : "Waze";
+    $("open-google").href = APPS.google(place, start, given);
+    for (const app of Object.keys(APPS)) {
+      $(`open-${app}`).onclick = () => setTimeout(() => {
+        $("nav-dialog").close();
+        if (app === "waze" && given.length) state.target = given[0].id;
+        then(given);
+      }, 300);
+    }
+  };
+  $("with-stops-line").hidden = !stops.length;
+  $("with-stops").checked = stops.length > 0 && state.settings.withStops;
+  $("with-stops").onchange = () => { set("withStops", $("with-stops").checked); prepare(); };
+  prepare();
   $("nav-dialog").showModal();
 }
 
@@ -890,6 +933,9 @@ function drawSheet(found) {
     const head = make("div", null, "head");
     head.append(...summary(row, found));
     sync($("stop-card"), [head, detail(row, found)]);
+    const along = onMap(found), at = along.findIndex((r) => r.id === row.id);
+    $("stop-place").textContent = `Borne ${at + 1} sur ${along.length}`;
+    for (const [id, step] of [["stop-previous", -1], ["stop-next", 1]]) $(id).disabled = !along[at + step];
     return;
   }
 
@@ -1075,6 +1121,19 @@ async function startMap() {
 window.addEventListener("map-refused", () => mapMissing("Google refuse la clé de la carte."));
 window.addEventListener("online", () => { if (!map) startMap(); refreshIfNeeded(); });
 
+/** The chargers on the map, in the order they are met: those of the list, the plan, and the one opened. */
+const onMap = (found) => {
+  const listed = new Set([...found.reachable, ...found.later].map((row) => row.id));
+  return [...found.reachable, ...found.later, ...found.rows.filter((row) => !listed.has(row.id) && (row.id === state.stop || found.order.has(row.id)))]
+    .sort((a, b) => a.meters - b.meters);
+};
+
+/** What the bar and the sheet leave of the map. */
+const framing = () => ({
+  top: wide.matches ? 40 : $("app").querySelector(".top").offsetHeight + 24, bottom: wide.matches ? 40 : $("sheet").offsetHeight + 24,
+  left: 40, right: 56,
+});
+
 function drawMap(found) {
   if (!map || !found || !(wide.matches || screen() === "map")) return;
   const { trip } = state;
@@ -1082,17 +1141,16 @@ function drawMap(found) {
     points: r.line, name: routeName(r), label: r.total,
   })), state.route);
   map.drawEnds(state.driving ? null : route().line[0], [trip.destination.lat, trip.destination.lng]);
-  const opened = found.hidden.filter((row) => row.id === state.stop || found.order.has(row.id));
-  map.drawStops([...found.reachable, ...found.later, ...opened].map((row) => {
+  map.drawStops(onMap(found).map((row) => {
     const planned = found.order.get(row.id), price = row.local === null ? "?" : money(row.local, row.currency);
     const kind = [planned ? "planned" : row.cheapest ? "" : "quiet", row.id === state.stop ? "picked" : ""].join(" ").trim();
-    return { id: row.id, lat: row.lat, lng: row.lng, kind, text: planned ? `${planned.number} · ${price}` : price, title: `${title(row)}, ${price}` };
+    const text = [planned?.number, row.id === state.stop && row.network, price].filter(Boolean).join(" · ");
+    return { id: row.id, lat: row.lat, lng: row.lng, kind, text, title: `${title(row)}, ${price}` };
   }));
   const frame = `${trip.id ?? "kept"}:${trip.destination.lat}`;
   if (fitted !== frame && !(state.driving && fitted)) {
     fitted = frame;
-    const top = wide.matches ? 40 : $("app").querySelector(".top").offsetHeight + 24, bottom = wide.matches ? 40 : $("sheet").offsetHeight + 24;
-    map.fit(trip.routes.flatMap((r) => r.line), { top, bottom, left: 40, right: 56 });
+    map.fit(trip.routes.flatMap((r) => r.line), framing());
   }
 }
 
@@ -1129,6 +1187,7 @@ for (const name of ["origin", "destination"]) {
     field = name;
     clearTimeout(typing);
     asked++;
+    searchProblem(null);
     const text = typed(name);
     if (text.length < 3) { showPlaces(suggested()); return; }
     typing = setTimeout(() => search(text), 350);
@@ -1146,7 +1205,7 @@ $("search-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const first = $("places").querySelector("button");
   if (first && undecided(field)) first.click();
-  else if (!typed("destination") || undecided("destination")) $("destination").focus();
+  else if (!typed("destination") || undecided("destination")) { $("destination").focus(); searchProblem("Choisis une destination."); }
   else if (undecided("origin")) $("origin").focus();
   else searchDialog.close("go");
 });
@@ -1280,10 +1339,38 @@ $("departure-day").addEventListener("change", ({ target }) => {
 });
 $("departure-time").addEventListener("change", ({ target }) => { state.options.departure = Number(target.value); draw(); });
 $("stop-in").addEventListener("change", ({ target }) => {
-  Object.assign(state, { stopIn: target.value, stopAt: target.value ? Date.now() + Number(target.value) * 60000 : null, stop: null });
+  Object.assign(state, { stopIn: target.value, stopAt: target.value ? Date.now() + Number(target.value) * 60000 : null, window: AROUND, stop: null });
   draw();
-  showOnTime();
-  if (state.stopAt) { measure(view().reachable.filter((row) => onTime(row)).slice(0, 40).map((row) => row.id)); readStatus(); }
+  $("list").scrollTop = 0;
+  readShown();
+});
+/** The exact detours and the free points of the chargers just added to the list. */
+function readShown() {
+  if (!state.stopAt) return;
+  measure(view().reachable.slice(0, 40).map((row) => row.id));
+  readStatus();
+}
+for (const [id, side] of [["earlier", "from"], ["further", "to"]]) {
+  $(id).addEventListener("click", () => {
+    const { from, to, [id]: next } = view().around;
+    state.window = { from, to, [side]: next };
+    draw();
+    readShown();
+  });
+}
+$("around-open").addEventListener("click", () => {
+  for (const box of $("around-choices").querySelectorAll("input")) box.checked = state.settings.around.includes(box.value);
+  $("around-dialog").showModal();
+});
+$("around-choices").replaceChildren(...AROUND_CHOICES.map(([symbol, label]) => {
+  const choice = make("label", null, "check");
+  choice.append(Object.assign(make("input"), { type: "checkbox", value: symbol }), icon(symbol), label);
+  return choice;
+}));
+$("around-choices").addEventListener("change", () => {
+  set("around", [...$("around-choices").querySelectorAll(":checked")].map((box) => box.value));
+  draw();
+  if (state.trip) lookAround();
 });
 $("max-detour").addEventListener("change", (event) => { set("maxDetourMin", Number(event.target.value)); draw(); });
 $("min-power").addEventListener("change", (event) => {
@@ -1291,7 +1378,16 @@ $("min-power").addEventListener("change", (event) => {
   if (state.trip) show("Nouvelles bornes…", { keepRoute: true });
 });
 $("stop-close").addEventListener("click", () => pick(state.stop));
-$("leave").addEventListener("click", (event) => leadTo(event, state.trip.destination, false, leave));
+for (const [id, step] of [["stop-previous", -1], ["stop-next", 1]]) {
+  $(id).addEventListener("click", () => {
+    const along = onMap(view()), next = along[along.findIndex((row) => row.id === state.stop) + step];
+    if (next) pick(next.id);
+  });
+}
+$("leave").addEventListener("click", (event) => {
+  const { plan, rows } = view();
+  leadTo(event, state.trip.destination, false, leave, (plan?.stops ?? []).map((stop) => rows.find((row) => row.id === stop.id)));
+});
 $("resume").addEventListener("click", (event) => leadTo(event, state.trip.destination, true, () => { state.target = null; saveTrip(); draw(); }));
 $("finish").addEventListener("click", finish);
 /** Opens or closes the search of a charger by name. */
@@ -1330,6 +1426,16 @@ function barColor() {
   meta("theme-color").content = getComputedStyle(document.documentElement).getPropertyValue("--cc-bg").trim();
 }
 
+let stale = false; // a newer version has been installed
+/** Starts the new version, but never on the road nor under the fingers: it waits for the next quiet moment. */
+function renewed() {
+  if (!stale || state.driving || state.busy || state.finding || state.stop || document.querySelector("dialog[open]")) return false;
+  stale = false;
+  saveTrip();
+  location.reload();
+  return true;
+}
+
 let lock = null;
 async function keepAwake() {
   if (!state.driving || document.hidden || (lock && !lock.released)) return;
@@ -1338,6 +1444,7 @@ async function keepAwake() {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
+  navigator.serviceWorker?.getRegistration().then((found) => found?.update()).catch(() => {}); // the page may stay open for days
   keepAwake();
   readBattery();
   if (Date.now() - (state.statusAt ?? 0) > STATUS_MS) readStatus();
@@ -1347,7 +1454,11 @@ document.addEventListener("visibilitychange", () => {
 // ---------------------------------------------------------------- start
 
 barColor();
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  let known = Boolean(navigator.serviceWorker.controller); // else this is the first visit: nothing to replace
+  navigator.serviceWorker.addEventListener("controllerchange", () => { stale = known; known = true; renewed(); });
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
 const kept = restoreTrip();
 if (kept) shownEnds = ends();
 const shared = await readShared().catch(() => false);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  Odometer, addReading, afterPlan, batteryNow, byPrice, chargeSeconds, consumption, feesCost, inWeather, makeLine, markCheapest, markExtraCharges, planCharges, preferCar, priceAt,
+  Odometer, addReading, afterPlan, aroundTime, batteryNow, byPrice, chargeSeconds, consumption, feesCost, inWeather, makeLine, markCheapest, markExtraCharges, planCharges, preferCar, priceAt,
   project, sameRoute, secondsAt, sharedPlace, sortOut, upcoming, whyNoPlan,
 } from "../../chargeontheroad/static/engine.js";
 
@@ -234,4 +234,15 @@ test("keeps the name and address of a place shared by Google Maps", () => {
   assert.equal(sharedPlace("Gare\nPlace de la Gare 1, Exempleville\nhttps://maps.app.goo.gl/abc"), "Gare, Place de la Gare 1, Exempleville");
   assert.equal(sharedPlace("https://maps.app.goo.gl/abc"), "");
   assert.equal(sharedPlace(null), "");
+});
+
+test("around a time: that time, the closest ones when there is none, then one step further", () => {
+  const min = 60000, quarter = { from: -15 * min, to: 15 * min };
+  const there = aroundTime([-70 * min, 3 * min, 25 * min], quarter);
+  assert.deepEqual([there.empty, there.from, there.to], [false, -15 * min, 15 * min]);
+  assert.deepEqual([there.earlier, there.further], [-75 * min, 45 * min]); // as far as the next charger
+  const none = aroundTime([-70 * min, -40 * min, 90 * min], quarter);
+  assert.deepEqual([none.empty, none.from, none.to, none.further], [true, -45 * min, 95 * min, null]);
+  const nothing = aroundTime([], quarter);
+  assert.deepEqual([nothing.empty, nothing.earlier, nothing.further], [true, null, null]);
 });

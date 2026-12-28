@@ -82,6 +82,14 @@ export class TripMap {
     this.map.fitBounds(bounds, padding);
   }
 
+  /** Moves the map only when this charger is hidden, by its edge or under the sheet. */
+  reveal(id, { top, bottom, left, right }) {
+    const pin = this.pins.get(`stop:${id}`), { offsetWidth: width, offsetHeight: height } = this.element;
+    const at = pin?.getProjection?.()?.fromLatLngToContainerPixel(new window.google.maps.LatLng(...pin.details.at));
+    if (!at || (at.x >= left && at.x <= width - right && at.y >= top && at.y <= height - bottom)) return;
+    this.map.panBy(at.x - (left + width - right) / 2, at.y - (top + height - bottom) / 2);
+  }
+
   setPins(family, wanted) {
     const kept = new Set(wanted.map((pin) => `${family}:${pin.id}`));
     for (const [key, pin] of this.pins) {
