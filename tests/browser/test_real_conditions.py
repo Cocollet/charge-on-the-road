@@ -92,6 +92,8 @@ ACTIONS = {
     "filter": "#around-open:visible",
     "detour": "#max-detour:visible",
 }
+# the same for the page itself, which does not know :visible and :has-text
+PLAIN = {name: re.sub(r":visible|:has-text\('\w+'\)", "", where) for name, where in ACTIONS.items()}
 
 
 @pytest.mark.parametrize("device", [PHONE, COMPUTER], ids=["phone", "computer"])
@@ -114,7 +116,11 @@ def test_nothing_absurd_whatever_is_touched(visit, world, device, seed):
         elif did == "detour":
             target.select_option(index=chance.randrange(4))
         else:
-            target.nth(chance.randrange(target.count())).dispatch_event("click")
+            page.evaluate(  # at once: an answer may take the target away in between
+                "([where, n]) => { const all = [...document.querySelectorAll(where)]"
+                ".filter((e) => e.checkVisibility()); all[n % all.length]?.click(); }",
+                [PLAIN[did], chance.randrange(100)],
+            )
         if chance.random() < 0.7:
             settle(page)
         now = page.evaluate(READ)

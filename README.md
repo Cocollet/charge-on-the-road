@@ -10,7 +10,7 @@ left on arrival, price per kWh. A web app for one phone, to look at while Waze o
   and you can change any stop: the rest of the plan follows.
 - **How many points are free right now**, where the operator says so.
 - **Nothing about your trips is stored on the server.** Route and position live in its memory only.
-  Google gets the route; OpenStreetMap's public server gets the position of the chargers along it.
+  Google gets the route, and a public OSRM server points of the motorway when a detour looks long.
 
 The interface is in French. France and Switzerland for now, because their data is open. See the
 [milestones](../../milestones) for what comes next.
