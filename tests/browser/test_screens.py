@@ -501,6 +501,26 @@ def test_a_meal_or_a_coffee_is_enough(visit):
         expect(row.locator("use[href='#icon-toilets']")).to_have_count(1)
 
 
+def test_what_is_around_arrives_late_and_leaves_the_open_list_alone(visit):
+    page, held = visit(COMPUTER), []
+    page.route("**/api/amenities", held.append)
+    plan(page)
+    page.click("#around-open")
+    page.click("#around-choices >> text=Hôtel")  # nowhere in the demo
+    page.click("#around-dialog [type=submit]")
+    page.locator(".pin.planned").first.click()
+    settle(page)
+    before = page.inner_text("#stop-place")
+    assert held and not before.endswith("sur 1")  # not known yet: nothing is hidden
+    for route in held:
+        route.continue_()
+    settle(page)
+    assert page.inner_text("#stop-place") == before
+    page.click("#stop-close")
+    page.locator(".pin.planned").first.click()
+    expect(page.locator("#stop-place")).to_have_text("Arrêt 1 · borne 1 sur 1")
+
+
 @pytest.mark.parametrize("device", [PHONE, COMPUTER], ids=["phone", "computer"])
 def test_the_map_goes_from_one_charger_to_the_next(visit, device):
     page = visit(device)

@@ -71,8 +71,9 @@ def check(now, before, did):
             was, of = map(int, re.search(r"orne (\d+) sur (\d+)", before["place"]).groups())
             assert (at, total) == (was + (1 if did == "next" else -1), of)
         named = re.search(r"Arrêt (\d+)", now["place"])
-        if did in ("next", "previous", "filter", "detour") and before["place"] and named:
-            assert before["place"].startswith(named[0])
+        chosen_for = re.search(r"Arrêt (\d+)", before["place"] or "")
+        if did in ("next", "previous", "filter", "detour") and chosen_for and named:
+            assert named[1] == chosen_for[1]
         replaced = re.search(r"Remplacer l’arrêt (\d+)", now["button"] or "")
         if named and replaced:
             assert named[1] == replaced[1]
