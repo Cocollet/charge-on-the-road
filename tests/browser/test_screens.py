@@ -479,6 +479,37 @@ def test_only_the_chargers_with_what_is_looked_for(visit):
     expect(page.locator("#stops li")).to_have_count(every)
 
 
+def test_a_charger_without_answer_stays_and_says_so(visit):
+    page = visit()
+    asked = []
+
+    def answer(route):
+        ids = route.request.post_data_json["ids"]
+        asked.append(ids)
+        known = sorted(ids)[::2] if len(ids) > 1 else []
+        route.fulfill(json={"amenities": {site: {"toilets": []} for site in known}})
+
+    page.route("**/api/amenities", answer)
+    plan(page)
+    page.click("#around-open")
+    page.click("#around-choices >> text=Jeux pour enfants")
+    page.click("#around-dialog [type=submit]")
+    leave(page)
+    page.select_option("#stop-in", "180")
+    while page.locator("#earlier").is_visible():
+        page.click("#earlier")
+    settle(page)
+    rows = page.locator("#stops li").all()
+    assert rows
+    for row in rows:  # none is known to have what is looked for
+        expect(row).to_contain_text("commodités inconnues")
+    before = len(asked)
+    for row in rows[:3]:
+        row.locator("button.head").click()
+        settle(page)
+    assert len(asked) == before  # not asked again at once
+
+
 def test_a_meal_or_a_coffee_is_enough(visit):
     page = visit()
     page.route(

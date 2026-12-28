@@ -341,22 +341,23 @@ async function measure(ids = null) {
 }
 
 const looking = new Set(); // chargers whose surroundings are being asked for
+const missed = new Map(); // those that got no answer, and when: not asked again at once
+const MISSED_MS = 2 * 60 * 1000;
 
 /** What there is around the chargers shown; around all of them when that decides which ones to show. */
 async function lookAround() {
   const { reachable, later, order, kept, rows } = view(), chosen = state.settings.around.length > 0;
   const around = [...order.keys(), ...[...reachable, ...later, ...(chosen ? [...kept, ...rows] : [])].map((row) => row.id), state.stop]
-    .filter((id, i, all) => id && all.indexOf(id) === i && !state.amenities.has(id) && !looking.has(id)).slice(0, chosen ? 240 : 80);
+    .filter((id, i, all) => id && all.indexOf(id) === i && !state.amenities.has(id) && !looking.has(id) && Date.now() - (missed.get(id) ?? 0) > MISSED_MS).slice(0, chosen ? 240 : 80);
   for (const id of around) looking.add(id);
   for (let i = 0; i < around.length; i += 80) {
-    const ids = around.slice(i, i + 80);
+    const ids = around.slice(i, i + 80), first = ids.some((id) => !missed.has(id));
     try {
       const { amenities } = await api("/api/amenities", { ids });
       for (const [id, found] of Object.entries(amenities)) state.amenities.set(id, found);
-      // The filter could not tell before
-      if (chosen && state.stop && Object.keys(amenities).length) startTour();
     } catch { /* nice to have only */ }
-    for (const id of ids) looking.delete(id);
+    for (const id of ids) { looking.delete(id); if (state.amenities.has(id)) missed.delete(id); else missed.set(id, Date.now()); }
+    if (chosen && first && state.stop) startTour(); // the filter could not tell before
     draw();
   }
 }
@@ -366,7 +367,9 @@ const lookedFor = () => {
   const eat = ["food", "cafe"].filter((symbol) => state.settings.around.includes(symbol));
   return [eat, ...state.settings.around.filter((symbol) => !eat.includes(symbol)).map((symbol) => [symbol])].filter((group) => group.length);
 };
-const suits = (row) => lookedFor().every((group) => AMENITIES.some(([kind, of]) => group.includes(of) && state.amenities.get(row.id)?.[kind]));
+const unknown = (row) => !state.amenities.has(row.id) && missed.has(row.id);
+/** Without an answer, a charger stays, and says so: hidden, it would only seem to be missing. */
+const suits = (row) => unknown(row) || lookedFor().every((group) => AMENITIES.some(([kind, of]) => group.includes(of) && state.amenities.get(row.id)?.[kind]));
 /** The same in words: « Restauration, café ou boulangerie + toilettes ». */
 const lookedForText = () => lookedFor().map((group) => group.map((symbol) => AROUND_CHOICES.find(([of]) => of === symbol)[1].toLowerCase()).join(", ")).join(" + ")
   .replace(/^./, (letter) => letter.toUpperCase());
@@ -738,7 +741,6 @@ function emptyText(found) {
   if (!found) return "Choisis une destination pour voir les bornes du trajet.";
   const looked = state.settings.around.length > 0;
   if (looked && looking.size) return "Recherche des commodités…";
-  if (looked && found.kept.length && !found.kept.some((row) => state.amenities.has(row.id))) return "Commodités introuvables pour l’instant.";
   const which = looked ? "Aucune borne avec ces commodités" : "Aucune borne";
   if (found.around?.empty) return `${which} à cette heure-là${found.reachable.length ? ". Les plus proches :" : ", ni avant ni après."}`;
   if (looked && !found.later.length && found.kept.length) return `${which} sur ce trajet.`;
@@ -811,6 +813,7 @@ function summary(row, { order }) {
   const around = state.amenities.get(row.id) ?? {}, icons = make("span", null, "icons");
   for (const symbol of new Set(AMENITIES.filter(([kind]) => around[kind]).map(([, symbol]) => symbol))) icons.append(icon(symbol));
   if (icons.children.length) info.append(icons);
+  if (state.settings.around.length && unknown(row)) info.append(make("span", "commodités inconnues", "charged"));
   const place = row.name === row.network ? row.town : row.name;
   return [name, when, left, price, ...(place ? [make("span", place, "place")] : []), info];
 }
