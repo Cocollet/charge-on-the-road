@@ -8,7 +8,7 @@ import threading
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .sources.france import Group, Site
@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS sites (
 CREATE INDEX IF NOT EXISTS sites_position ON sites (lat, lng);
 CREATE TABLE IF NOT EXISTS tariffs (source TEXT, id TEXT, tariff TEXT, PRIMARY KEY (source, id));
 CREATE TABLE IF NOT EXISTS service_areas (south REAL, west REAL, north REAL, east REAL);
+CREATE TABLE IF NOT EXISTS amenities (site TEXT PRIMARY KEY, kinds TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS updates (source TEXT PRIMARY KEY, at TEXT);
 CREATE TABLE IF NOT EXISTS usage (month TEXT, kind TEXT, count INTEGER, PRIMARY KEY (month, kind));
 """
@@ -88,6 +89,31 @@ class Store:
                 "SELECT tariff FROM tariffs WHERE source = ? AND id = ?", (source, tariff_id)
             ).fetchone()
         return json.loads(row["tariff"]) if row else None
+
+    def amenities(self, ids: Iterable[str]) -> dict[str, dict[str, list[str]]]:
+        """What there is around these sites, for those where it has been read."""
+        with closing(self._connect()) as db:
+            rows = [db.execute("SELECT * FROM amenities WHERE site = ?", (i,)).fetchone() for i in ids]
+        return {r["site"]: json.loads(r["kinds"]) for r in rows if r}
+
+    def keep_amenities(self, found: dict[str, dict[str, list[str]]]) -> None:
+        now = datetime.now(UTC).isoformat()
+        with closing(self._connect()) as db, db:
+            db.executemany(
+                "INSERT OR REPLACE INTO amenities VALUES (?, ?, ?)",
+                ((site, json.dumps(kinds, ensure_ascii=False), now) for site, kinds in found.items()),
+            )
+
+    def without_amenities(self, count: int, keep: timedelta) -> list[Site]:
+        """The next sites to read: never read first, the most powerful before the others, then the oldest."""
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT sites.* FROM sites LEFT JOIN amenities ON site = id WHERE at IS NULL OR at < ?"
+                " GROUP BY id ORDER BY at IS NOT NULL, at,"
+                " (SELECT MAX(json_extract(value, '$.power_kw')) FROM json_each(groups)) DESC, id LIMIT ?",
+                ((datetime.now(UTC) - keep).isoformat(), count),
+            ).fetchall()
+        return [_site(r) for r in rows]
 
     def on_service_area(self, lat: float, lng: float) -> bool:
         with closing(self._connect()) as db:
