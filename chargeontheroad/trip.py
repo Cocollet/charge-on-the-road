@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from .cities import name_routes
 from .geo import Point, bearing, distance_m
 from .google import Google, GoogleError, Route
+from .osrm import Osrm, Way
 from .sources.france import Group, Site
 from .sources.switzerland import RATE_ID
 from .store import Store
@@ -24,8 +25,7 @@ MARGIN_M = 3000  # least distance between those points and the charger
 CACHE_SECONDS = 6 * 3600
 PARALLEL_REQUESTS = 20
 MAX_NEW_DETOURS = 60  # per request
-SUSPECT_S = 240  # a charger along the motorway should not cost more: measured a second time
-BESIDE_M = 600
+SUSPECT_S = 240  # more than that is asked a second time
 AREA_NAME = re.compile(r"\baire\s+(d[eu']|des|sur|autoroute)|\bairede", re.IGNORECASE)
 PARIS = ZoneInfo("Europe/Paris")
 KEPT_TRIPS = 20
@@ -202,31 +202,33 @@ class PriceBook:
 
 
 async def measure_detours(
-    planned: Planned, index: int, ids: list[str], google: Google, cache: DetourCache
+    planned: Planned, index: int, ids: list[str], google: Google, cache: DetourCache, osrm: Osrm | None = None
 ) -> str | None:
     """Extra driving time for these chargers, kept in the cache; the reason if Google stopped answering.
     One on the other side of the motorway shows by itself: reaching it means going on to the next exit
-    and back."""
+    and back. A long one is asked a second time elsewhere: Google may lose minutes on the inner roads of a
+    motorway area."""
     route = planned.routes[index]
     slots = asyncio.Semaphore(PARALLEL_REQUESTS)
     directs: dict[tuple, asyncio.Task] = {}
     errors: list[GoogleError] = []
+    long: list[tuple[tuple, float, Way]] = []
 
-    async def ask(start: Point, stop: Point | None, end: Point, headings=None) -> float | None:
+    async def ask(start: Point, stop: Point | None, end: Point) -> float | None:
         async with slots:
             if errors:
                 return None
             try:
-                return await google.seconds_via(start, stop, end, headings)
+                return await google.seconds_via(start, stop, end)
             except GoogleError as error:
                 errors.append(error)
                 return None
 
-    async def direct(start: Point, end: Point, key: tuple, headings=None) -> float | None:
+    async def direct(start: Point, end: Point, key: tuple) -> float | None:
         known = cache.get(key)
         if known is not None:
             return known
-        seconds = await ask(start, None, end, headings)
+        seconds = await ask(start, None, end)
         if seconds is not None:
             cache.put(key, seconds)
         return seconds
@@ -237,23 +239,20 @@ async def measure_detours(
         start, end = (route.line.at(m) for m in ends_m)
         if distance_m(start, end) < 50:
             return
+        shared = ("direct", *(round(v, 3) for v in (*start, *end)), *key[1:])
+        if shared not in directs:
+            directs[shared] = asyncio.create_task(direct(start, end, shared))
         stop = (c.site.lat, c.site.lng)
-
-        async def extra(headings: tuple[int, int] | None = None) -> float | None:
-            shared = ("direct", headings, *(round(v, 3) for v in (*start, *end)), *key[1:])
-            if shared not in directs:
-                directs[shared] = asyncio.create_task(direct(start, end, shared, headings))
-            via, without = await asyncio.gather(ask(start, stop, end, headings), directs[shared])
-            return None if via is None or without is None else max(0.0, via - without)
-
-        detour = await extra()
-        if detour is None:
+        via, without = await asyncio.gather(ask(start, stop, end), directs[shared])
+        if via is None or without is None:
             return
-        if detour > SUSPECT_S and (c.on_service_area or c.offset_m <= BESIDE_M):
-            # Google may have placed the charger, or an end, on the opposite carriageway or an inner road
-            again = await extra(tuple(_heading(route, m, 100) for m in ends_m))
-            detour = min(detour, again) if again is not None else detour
+        detour = max(0.0, via - without)
         cache.put(key, detour)
+        if (
+            detour > SUSPECT_S and ends_m[0] > 0 and ends_m[1] < route.line.length_m
+        ):  # never the ends of the trip
+            headings = [_heading(route, m, 100) for m in ends_m]
+            long.append((key, detour, Way(start, headings[0], stop, end, headings[1])))
 
     tasks = []
     wanted = set(ids)
@@ -262,6 +261,10 @@ async def measure_detours(
         if c.site.id in wanted and cache.get(key) is None and len(tasks) < MAX_NEW_DETOURS:
             tasks.append(measure(c, key))
     await asyncio.gather(*tasks)
+    if osrm and long:
+        for (key, detour, _), other in zip(long, await osrm.detours([way for *_, way in long]), strict=True):
+            if other is not None:
+                cache.put(key, min(detour, other))
     return str(errors[0]) if errors else None
 
 

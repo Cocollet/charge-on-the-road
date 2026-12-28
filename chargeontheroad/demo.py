@@ -83,7 +83,7 @@ def routes() -> list[Route]:
     return found
 
 
-async def seconds_via(start: Point, stop: Point | None, end: Point, headings: object = None) -> float:
+async def seconds_via(start: Point, stop: Point | None, end: Point) -> float:
     return 600.0 + (DETOURS.get(stop, 0) if stop else 0)
 
 
