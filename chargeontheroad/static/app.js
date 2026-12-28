@@ -308,6 +308,7 @@ async function calculate() {
   state.problem = null;
   state.nextRefresh = Date.now() + REFRESH_MS;
   saveTrip();
+  lookAround();
   readStatus();
   measure(); // the list is there already, with estimated detours
 }
@@ -316,7 +317,7 @@ async function calculate() {
     with them, hence a few turns. Then what there is around. */
 async function measure(ids = null) {
   const { trip } = state, index = state.route, shown = trip.routes[index];
-  if (!trip.id) { lookAround(); return; }
+  if (!trip.id) return;
   shown.asked ??= new Set();
   for (let turn = 0; turn < 4 && !trip.limited; turn++) {
     const found = view(index);
@@ -344,20 +345,19 @@ const looking = new Set(); // chargers whose surroundings are being asked for
 const missed = new Map(); // those that got no answer, and when: not asked again at once
 const MISSED_MS = 2 * 60 * 1000;
 
-/** What there is around the chargers shown; around all of them when that decides which ones to show. */
+/** What there is around every charger of the trip, on all its routes: read at once, before a filter needs it.
+    An answer never changes a list already open. */
 async function lookAround() {
-  const { reachable, later, order, kept, rows } = view(), chosen = state.settings.around.length > 0;
-  const around = [...order.keys(), ...[...reachable, ...later, ...(chosen ? [...kept, ...rows] : [])].map((row) => row.id), state.stop]
-    .filter((id, i, all) => id && all.indexOf(id) === i && !state.amenities.has(id) && !looking.has(id) && Date.now() - (missed.get(id) ?? 0) > MISSED_MS);
+  const around = [...new Set(state.trip.routes.flatMap((r) => r.stops.map((stop) => stop.id)))]
+    .filter((id) => !state.amenities.has(id) && !looking.has(id) && Date.now() - (missed.get(id) ?? 0) > MISSED_MS);
   for (const id of around) looking.add(id);
   for (let i = 0; i < around.length; i += 80) {
-    const ids = around.slice(i, i + 80), first = ids.some((id) => !missed.has(id));
+    const ids = around.slice(i, i + 80);
     try {
       const { amenities } = await api("/api/amenities", { ids });
       for (const [id, found] of Object.entries(amenities)) state.amenities.set(id, found);
     } catch { /* nice to have only */ }
     for (const id of ids) { looking.delete(id); if (state.amenities.has(id)) missed.delete(id); else missed.set(id, Date.now()); }
-    if (first && state.stop && state.settings.around.length) startTour(state.place); // the filter could not tell before
     draw();
   }
 }
@@ -367,7 +367,7 @@ const lookedFor = () => {
   const eat = ["food", "cafe"].filter((symbol) => state.settings.around.includes(symbol));
   return [eat, ...state.settings.around.filter((symbol) => !eat.includes(symbol)).map((symbol) => [symbol])].filter((group) => group.length);
 };
-const unknown = (row) => !state.amenities.has(row.id) && !looking.has(row.id);
+const unknown = (row) => !state.amenities.has(row.id);
 /** Without an answer, a charger stays, and says so: hidden, it would only seem to be missing. */
 const suits = (row) => unknown(row) || lookedFor().every((group) => AMENITIES.some(([kind, of]) => group.includes(of) && state.amenities.get(row.id)?.[kind]));
 /** The same in words: « Restauration, café ou boulangerie + toilettes ». */
@@ -740,7 +740,6 @@ function emptyText(found) {
   if (state.busy && !found) return state.busy;
   if (!found) return "Choisis une destination pour voir les bornes du trajet.";
   const looked = state.settings.around.length > 0;
-  if (looked && looking.size) return "Recherche des commodités…";
   const which = looked ? "Aucune borne avec ces commodités" : "Aucune borne";
   if (found.around?.empty) return `${which} à cette heure-là${found.reachable.length ? ". Les plus proches :" : ", ni avant ni après."}`;
   if (looked && !found.later.length && found.kept.length) return `${which} sur ce trajet.`;
@@ -1462,7 +1461,6 @@ $("around-choices").replaceChildren(...AROUND_CHOICES.map(([symbol, label]) => {
 $("around-choices").addEventListener("change", () => {
   set("around", [...$("around-choices").querySelectorAll(":checked")].map((box) => box.value));
   draw();
-  if (state.trip) lookAround();
 });
 $("max-detour").addEventListener("change", (event) => { set("maxDetourMin", Number(event.target.value)); draw(); });
 $("min-power").addEventListener("change", (event) => {
