@@ -31,6 +31,7 @@
   <symbol id="icon-shop" viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6zM9 8a3 3 0 0 1 6 0"/></symbol>
   <symbol id="icon-toilets" viewBox="0 0 24 24"><circle cx="7" cy="4.500" r="1.500"/><circle cx="17" cy="4.500" r="1.500"/><path d="M5 9h4v6H8v5H6v-5H5zM17 8l-3 7h2v5h2v-5h2zM12 4v16"/></symbol>
   <symbol id="icon-playground" viewBox="0 0 24 24"><path d="M4 20L8 4h8l4 16M10 4v10M14 4v10M9 14h6"/></symbol>
+  <symbol id="icon-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7M6 9.500V20h12V9.500M10 20v-6h4v6"/></symbol>
   <symbol id="icon-hotel" viewBox="0 0 24 24"><path d="M3 5v14M3 15h18v4M21 15v-2a3 3 0 0 0-3-3h-8v5"/><circle cx="6.500" cy="11.500" r="1.500"/></symbol>
 </svg>
 
@@ -113,8 +114,8 @@
   <form id="search-form" autocomplete="off">
     <div class="ends">
       <button type="button" class="icon-button plain" id="search-close" aria-label="Retour"><svg aria-hidden="true"><use href="#icon-back"/></svg></button>
-      <div class="field"><label for="origin">De</label><input id="origin" type="search" enterkeyhint="search" placeholder="Ta position actuelle" aria-controls="places"></div>
-      <div class="field"><label for="destination">À</label><input id="destination" type="search" enterkeyhint="search" placeholder="Où vas-tu ?" aria-controls="places"></div>
+      <div class="field"><label for="origin">De</label><input id="origin" type="search" enterkeyhint="search" placeholder="Ta position actuelle" aria-controls="places"><button type="button" class="icon-button plain" data-home="origin" aria-label="Partir de la maison"><svg aria-hidden="true"><use href="#icon-home"/></svg></button></div>
+      <div class="field"><label for="destination">À</label><input id="destination" type="search" enterkeyhint="search" placeholder="Où vas-tu ?" aria-controls="places"><button type="button" class="icon-button plain" data-home="destination" aria-label="Aller à la maison"><svg aria-hidden="true"><use href="#icon-home"/></svg></button></div>
     </div>
     <p class="notice" id="search-error" role="alert" hidden></p>
     <ul class="places" id="places" aria-label="Lieux trouvés"></ul>
@@ -146,6 +147,8 @@
   <div class="option"><label for="charge-to">Recharger jusqu’à, à chaque arrêt</label><output id="charge-to-value" for="charge-to"></output></div>
   <input type="range" id="charge-to" min="50" max="100" step="5">
   <p class="muted" id="settings-check" hidden></p>
+  <h3>Maison</h3>
+  <div class="line"><span id="home-name"></span><button type="button" class="link" id="home-forget" hidden>Oublier</button></div>
   <h3>Affichage</h3>
   <div class="segmented wide" id="themes" role="group" aria-label="Thème">
     <button type="button" data-theme-choice="dark">Sombre</button><button type="button" data-theme-choice="light">Clair</button>

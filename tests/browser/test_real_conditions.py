@@ -18,6 +18,7 @@ READ = """() => {
   const seen = (e) => Boolean(e?.checkVisibility());
   const all = (s) => [...document.querySelectorAll(s)].filter(seen).map((e) => e.innerText);
   return {
+    battery: all("#battery-value")[0] ?? null,
     place: all("#stop-place")[0] ?? null, card: all("#stop-card .place")[0] ?? null,
     button: all("#stop-card .button")[0] ?? null, level: all("#stop-card .level")[0] ?? null,
     routes: all("#routes button"), chosen: all("#routes [aria-pressed=true]")[0] ?? null,
@@ -60,6 +61,9 @@ def percent(text):
 def check(now, before, did):
     """What must be true whatever happens."""
     assert now["wrong"] is None
+    for route in now["routes"]:  # a plan refused for want of battery, with the battery that is shown
+        needed = re.search(r"il faut (\d+)", route)
+        assert not needed or int(needed[1]) > percent(now["battery"])
     if now["stops"] and now["chosen"]:
         assert f"{len(now['stops'])}\xa0arrêt" in now["chosen"]
         if not now["own"]:  # advised: never below the level to keep

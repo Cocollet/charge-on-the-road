@@ -22,6 +22,7 @@ const DEFAULTS = {
   minPowerKw: 150, maxDetourMin: 5, atStop: 15, atEnd: 15, chargeTo: 100, roadView: "list", sort: "time", followCar: true,
   around: [], withStops: false,
 };
+const HOME = "Maison";
 const NO_OPTIONS = { departure: null, startWith: null, arriveWith: null };
 
 const $ = (id) => document.getElementById(id);
@@ -32,6 +33,7 @@ const state = {
   settings: { ...DEFAULTS, ...load("settings") },
   destination: null, // {id, name}
   origin: null, // place typed as departure; null = current position
+  home: load("home"), // {id, name}: on this device only
   options: { ...NO_OPTIONS }, // for this trip: departure in ms, battery percents; null = now, as in the settings
   mine: { add: [], skip: [] }, // ids of the stops asked for and refused, against the plan advised
   done: [], // stops where the car was charged
@@ -255,11 +257,16 @@ $("battery-edit").addEventListener("click", () => {
   showBatteryInput();
   batteryDialog.showModal();
 });
-$("battery-input").addEventListener("input", () => { following = false; showBatteryInput(); });
+slider("battery-input", () => ({ following, value: $("battery-input").value }), (to) => {
+  following = to.following ?? false;
+  $("battery-input").value = to.value ?? to;
+  showBatteryInput();
+});
 $("battery-now").addEventListener("click", () => { following = true; showBatteryInput(); });
 batteryDialog.addEventListener("close", () => {
   if (batteryDialog.returnValue === "save") {
     if (state.car.last) set("followCar", following);
+    state.options.startWith = null; // the level set here is the one that counts
     if (following) followCar(); else record(Number($("battery-input").value), Date.now(), "typed");
   }
   batteryDialog.returnValue = "";
@@ -647,10 +654,12 @@ function draw() {
   $("around-open").setAttribute("aria-label", `Commodités : ${lookedForText() || "toutes les bornes"}`);
   $("around-text").textContent = lookedForText() || "Toutes les bornes";
   $("max-detour").value = settings.maxDetourMin;
-  $("battery-value").textContent = level ? `${level.estimated ? "~" : ""}${percent(level.percent)}` : "? %";
-  $("battery-icon").setAttribute("href", level?.source === "car" ? "#icon-car" : "#icon-hand");
-  $("battery-note").textContent = level ? age(level.ageMs).replace("il y a ", "") : "à saisir";
-  $("battery-edit").setAttribute("aria-label", `Batterie ${$("battery-value").textContent}, ${level?.source === "car" ? "donnée par la voiture" : "saisie"}, modifier`);
+  // Always the level that the plan starts from
+  const planned = state.driving ? null : state.options.startWith;
+  $("battery-value").textContent = planned !== null ? percent(planned) : level ? `${level.estimated ? "~" : ""}${percent(level.percent)}` : "? %";
+  $("battery-icon").setAttribute("href", planned === null && level?.source === "car" ? "#icon-car" : "#icon-hand");
+  $("battery-note").textContent = planned !== null ? "au départ" : level ? age(level.ageMs).replace("il y a ", "") : "à saisir";
+  $("battery-edit").setAttribute("aria-label", `Batterie ${$("battery-value").textContent}, ${planned !== null ? "au départ" : level?.source === "car" ? "donnée par la voiture" : "saisie"}, modifier`);
   $("trip-title").textContent = state.destination?.name ?? "Où vas-tu ?";
   $("trip-note").textContent = tripNote();
 
@@ -679,12 +688,12 @@ function draw() {
 
 function tripNote() {
   if (state.busy) return state.busy;
-  const { trip, options } = state;
+  const { trip } = state;
   if (!trip) return "";
   if (state.driving) return trip.calculatedAt ? `En route · trafic ${clock(Date.parse(trip.calculatedAt))}` : "En route · sans trafic";
-  const from = state.origin ? `De ${state.origin.name}` : "De ta position";
+  const from = !state.origin ? "De ta position" : state.origin.name === HOME ? "De la maison" : `De ${state.origin.name}`;
   const when = leaving() ? moment(leaving()) : trip.calculatedAt ? `trafic ${clock(Date.parse(trip.calculatedAt))}` : "sans trafic";
-  return [from, when, options.startWith !== null && `à ${percent(options.startWith)}`].filter(Boolean).join(" · ");
+  return `${from} · ${when}`;
 }
 
 function drawList(found) {
@@ -1131,6 +1140,8 @@ function drawSettings() {
     $(id).value = settings[name];
     $(`${id}-value`).value = percent(settings[name]);
   }
+  $("home-name").textContent = state.home?.name ?? "Pas encore choisie : touche la maison dans la recherche.";
+  $("home-forget").hidden = !state.home;
   press("themes", "themeChoice", isLight() ? "light" : "dark");
   $("car-name").textContent = car.name || "Ta voiture";
   $("car-badge").textContent = car.connected ? (car.last ? "Connectée" : "En attente") : "Non connectée";
@@ -1230,6 +1241,7 @@ function drawMap(found) {
 // ---------------------------------------------------------------- places
 
 const HERE = { id: null, name: "Ta position actuelle" };
+let naming = null; // the field where the address of the home is being typed
 let session = crypto.randomUUID();
 let typing = null;
 let asked = 0;
@@ -1268,12 +1280,34 @@ for (const name of ["origin", "destination"]) {
   });
   // Coming back to a text that was left undecided: its places again
   $(name).addEventListener("focus", () => {
+    if (naming !== name) nameHome(null);
     if (field === name && $("places").children.length) return;
     field = name;
     showPlaces(suggested());
     if (undecided(name)) search(typed(name));
   });
 }
+
+for (const button of searchDialog.querySelectorAll("[data-home]")) {
+  button.addEventListener("click", () => {
+    const name = button.dataset.home, other = name === "origin" ? "destination" : "origin";
+    field = name;
+    if (!state.home) { nameHome(name); return; }
+    if (state[other]?.id === state.home.id) { state[other] = null; $(other).value = ""; } // the other way round
+    take({ id: state.home.id, name: HOME });
+  });
+}
+
+/** The first time: the next place chosen in this field is the home. */
+function nameHome(name) {
+  naming = name;
+  if (name) { state[name] = null; $(name).value = ""; }
+  drawGo();
+  if (!name) return;
+  $(name).focus();
+  showPlaces([]);
+}
+$("home-forget").addEventListener("click", () => { state.home = null; localStorage.removeItem("home"); draw(); });
 
 $("search-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -1290,6 +1324,7 @@ searchDialog.addEventListener("close", () => {
   else if (!typed("origin")) state.origin = null; // emptied: back to the current position
   for (const name of ["origin", "destination"]) $(name).value = state[name]?.name ?? "";
   asked++;
+  naming = null;
   showPlaces([]);
   searchProblem(null);
   if (state.options.departure && state.options.departure < Date.now()) state.options.departure = null;
@@ -1303,6 +1338,7 @@ searchDialog.addEventListener("close", () => {
   show("Calcul du trajet…");
 });
 
+const HOME_ADDRESS = "Adresse de la maison";
 let refused = false; // the browser does not give the position
 navigator.permissions?.query({ name: "geolocation" }).then((permission) => {
   const read = () => { refused = permission.state === "denied"; drawGo(); };
@@ -1315,7 +1351,8 @@ function drawGo() {
   const { origin, destination } = state;
   $("search-go").disabled = !destination || !typed("destination") || undecided("destination") || undecided("origin")
     || (refused && !(origin && typed("origin")));
-  $("origin").placeholder = refused ? "Choisis un lieu de départ" : HERE.name;
+  $("origin").placeholder = naming === "origin" ? HOME_ADDRESS : refused ? "Choisis un lieu de départ" : HERE.name;
+  $("destination").placeholder = naming === "destination" ? HOME_ADDRESS : "Où vas-tu ?";
 }
 
 function searchProblem(text) {
@@ -1353,6 +1390,12 @@ function showPlaces(places) {
 
 /** Chosen, but nothing starts yet: the departure, the time and the battery can still be set. */
 function take(place) {
+  if (naming === field && place.id) {
+    state.home = { id: place.id, name: [place.name, place.detail].filter(Boolean).join(", ") };
+    save("home", state.home);
+    place = { id: place.id, name: HOME };
+  }
+  naming = null;
   state[field] = place.id ? { id: place.id, name: place.name } : null;
   asked++;
   session = crypto.randomUUID();
@@ -1389,6 +1432,15 @@ function set(name, value) {
   if (state.trip && state.stop) startTour(state.place);
 }
 
+/** A finger that scrolls the page from a slider moves it first: the browser then cancels the touch, and what was
+    there comes back. */
+function slider(id, read, write) {
+  let kept;
+  $(id).addEventListener("pointerdown", () => { kept = read(); });
+  $(id).addEventListener("input", () => write(Number($(id).value)));
+  $(id).addEventListener("pointercancel", () => write(kept));
+}
+
 function pressed(box, name, action) {
   $(box).addEventListener("click", (event) => {
     const button = event.target.closest("button");
@@ -1398,10 +1450,10 @@ function pressed(box, name, action) {
 pressed("views", "view", (value) => { set("roadView", value); state.finding = false; $("find").hidden = true; });
 pressed("sorts", "sort", (value) => set("sort", value));
 for (const [id, name] of [["at-stop", "atStop"], ["at-end", "atEnd"], ["charge-to", "chargeTo"]]) {
-  $(id).addEventListener("input", (event) => { set(name, Number(event.target.value)); draw(); });
+  slider(id, () => state.settings[name], (value) => { set(name, value); draw(); });
 }
 for (const [id, name] of [["start-with", "startWith"], ["arrive-with", "arriveWith"]]) {
-  $(id).addEventListener("input", (event) => { state.options[name] = Number(event.target.value); draw(); });
+  slider(id, () => state.options[name], (value) => { state.options[name] = value; draw(); });
 }
 /** Back to the real level: the car's when it is known, whatever was typed before. */
 function startNow() {
