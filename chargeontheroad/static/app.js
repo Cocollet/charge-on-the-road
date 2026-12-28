@@ -1099,9 +1099,10 @@ function drawOptions(found) {
   for (const id of ["plan-check", "settings-check"]) { $(id).hidden = !text; $(id).textContent = text; }
 }
 
-function wholeRoute() {
+/** All the routes, framed as the first time: nothing moves from one route to the other. */
+function overview() {
   closer = false;
-  map?.fit(route().line, framing());
+  map?.fit(state.trip.routes.flatMap((r) => r.line), room);
 }
 
 function choose(index) {
@@ -1116,7 +1117,7 @@ function choose(index) {
     measure();
   }
   draw();
-  if (!state.driving && !state.stop) wholeRoute();
+  if (!state.driving && !state.stop && fitted) overview();
 }
 
 function drawSettings() {
@@ -1140,6 +1141,7 @@ function drawSettings() {
 
 let map = null;
 let fitted = null; // what the map was last framed on
+let room = null; // what the bar and the sheet left of it then
 let closer = false; // the map went close to a charger by itself
 const mapsKey = meta("maps-key").content;
 
@@ -1217,9 +1219,9 @@ function drawMap(found) {
   const frame = `${trip.id ?? "kept"}:${trip.destination.lat}`;
   if (fitted !== frame && !state.stop && !(state.driving && fitted)) {
     fitted = frame;
-    closer = false;
-    map.fit(trip.routes.flatMap((r) => r.line), framing());
-  } else if (closer && !state.stop) wholeRoute();
+    room = framing();
+    overview();
+  } else if (closer && !state.stop) overview();
 }
 
 // ---------------------------------------------------------------- places
