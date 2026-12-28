@@ -25,9 +25,9 @@ def test_a_source_that_fails_is_tried_again_later(tmp_path):
 def test_data_read_by_an_older_version_is_read_again(tmp_path, monkeypatch):
     updater = Updater(Settings(data_dir=tmp_path), Store(tmp_path / "db.sqlite"))
     asked = []
-    for name in ("france", "switzerland", "service_areas"):
+    for name in ("france", "switzerland", "surroundings"):
         updater._store.touch(name)
         monkeypatch.setattr(updater, f"_{name}", lambda client, name=name: asked.append(name))
 
-    assert updater.run_once() and asked == ["france", "switzerland", "service_areas"]
+    assert updater.run_once() and asked == ["france", "switzerland", "surroundings"]
     assert updater.run_once() and len(asked) == 3

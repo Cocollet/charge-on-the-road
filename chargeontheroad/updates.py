@@ -10,7 +10,7 @@ import httpx
 
 from . import theme
 from .config import Settings
-from .sources import france, service_areas, switzerland
+from .sources import france, surroundings, switzerland
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class Updater:
         jobs = [
             ("france", timedelta(hours=20), self._france),
             ("switzerland", timedelta(hours=20), self._switzerland),
-            ("service_areas", timedelta(days=7), self._service_areas),
+            ("surroundings", timedelta(hours=20), self._surroundings),  # last: for the sites just read
         ]
         done = True
         for name, max_age, job in jobs:
@@ -97,8 +97,18 @@ class Updater:
         log.info("switzerland: %d sites, %d of %d points with a tariff", len(sites), priced, points)
         log.info("switzerland, points per network: %s, rate: %s", switzerland.coverage(sites), rate)
 
-    def _service_areas(self, client: httpx.Client) -> None:
-        self._store.replace_service_areas(service_areas.download(client))
+    def _surroundings(self, client: httpx.Client) -> None:
+        places = surroundings.read(surroundings.download(client))
+        found, areas = surroundings.around(places, self._store.all_sites())
+        if not areas:
+            raise ValueError("no motorway area in the file")
+        self._store.replace_surroundings(found, areas)
+        log.info(
+            "surroundings: %d chargers of %d, %d areas",
+            sum(map(bool, found.values())),
+            len(found),
+            len(areas),
+        )
 
     def _theme(self, client: httpx.Client) -> None:
         theme.download(client, self._settings.theme_url, self._settings.data_dir / "theme")

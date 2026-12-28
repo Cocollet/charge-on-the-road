@@ -8,11 +8,11 @@ import threading
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .sources.france import Group, Site
-from .sources.service_areas import Box
+from .sources.surroundings import Box
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -64,11 +64,22 @@ class Store:
             )
             self._touch(db, source)
 
-    def replace_service_areas(self, boxes: list[Box]) -> None:
+    def replace_surroundings(self, found: dict[str, dict[str, list[str]]], areas: list[Box]) -> None:
+        now = datetime.now(UTC).isoformat()
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM service_areas")
-            db.executemany("INSERT INTO service_areas VALUES (?, ?, ?, ?)", boxes)
-            self._touch(db, "service_areas")
+            db.executemany("INSERT INTO service_areas VALUES (?, ?, ?, ?)", areas)
+            db.execute("DELETE FROM amenities")
+            db.executemany(
+                "INSERT INTO amenities VALUES (?, ?, ?)",
+                ((site, json.dumps(kinds, ensure_ascii=False), now) for site, kinds in found.items()),
+            )
+            self._touch(db, "surroundings")
+
+    def all_sites(self) -> list[Site]:
+        """Each id once."""
+        with closing(self._connect()) as db:
+            return [_site(r) for r in db.execute("SELECT * FROM sites GROUP BY id").fetchall()]
 
     def sites_in(self, south: float, west: float, north: float, east: float) -> list[tuple[str, Site]]:
         with closing(self._connect()) as db:
@@ -95,25 +106,6 @@ class Store:
         with closing(self._connect()) as db:
             rows = [db.execute("SELECT * FROM amenities WHERE site = ?", (i,)).fetchone() for i in ids]
         return {r["site"]: json.loads(r["kinds"]) for r in rows if r}
-
-    def keep_amenities(self, found: dict[str, dict[str, list[str]]]) -> None:
-        now = datetime.now(UTC).isoformat()
-        with closing(self._connect()) as db, db:
-            db.executemany(
-                "INSERT OR REPLACE INTO amenities VALUES (?, ?, ?)",
-                ((site, json.dumps(kinds, ensure_ascii=False), now) for site, kinds in found.items()),
-            )
-
-    def without_amenities(self, count: int, keep: timedelta) -> list[Site]:
-        """The next sites to read: never read first, the most powerful before the others, then the oldest."""
-        with closing(self._connect()) as db:
-            rows = db.execute(
-                "SELECT sites.* FROM sites LEFT JOIN amenities ON site = id WHERE at IS NULL OR at < ?"
-                " GROUP BY id ORDER BY at IS NOT NULL, at,"
-                " (SELECT MAX(json_extract(value, '$.power_kw')) FROM json_each(groups)) DESC, id LIMIT ?",
-                ((datetime.now(UTC) - keep).isoformat(), count),
-            ).fetchall()
-        return [_site(r) for r in rows]
 
     def on_service_area(self, lat: float, lng: float) -> bool:
         with closing(self._connect()) as db:

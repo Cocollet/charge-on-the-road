@@ -1,0 +1,48 @@
+# What there is around the chargers, from OpenStreetMap: one small file each week, that the application
+# downloads. The public servers that answer such questions are often overloaded.
+name: surroundings
+
+on:
+  schedule:
+    - cron: "17 3 * * 2"
+  workflow_dispatch:
+  push:
+    paths: [.github/workflows/surroundings.yml, tools/surroundings.py]
+
+permissions:
+  contents: write # the release that holds the file
+
+concurrency: surroundings
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -qy osmium-tool
+      - name: Keep the places worth knowing
+        run: |
+          set -eu
+          for country in france switzerland belgium luxembourg; do
+            curl -fsSL --retry 3 -o "$country.osm.pbf" "https://download.geofabrik.de/europe/$country-latest.osm.pbf"
+            osmium tags-filter "$country.osm.pbf" -o "$country-places.osm.pbf" \
+              nwr/amenity=restaurant,fast_food,food_court,cafe,toilets \
+              nwr/shop=bakery,supermarket,convenience,mall,kiosk \
+              nwr/leisure=playground nwr/tourism=hotel,motel nwr/highway=services,rest_area
+            rm "$country.osm.pbf"
+          done
+          osmium merge ./*-places.osm.pbf -o places.osm.pbf
+          osmium export places.osm.pbf --geometry-types=point,polygon -f geojsonseq -o - \
+            | python3 tools/surroundings.py surroundings.csv.gz
+          ls -l surroundings.csv.gz
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view data >/dev/null 2>&1 || gh release create data --prerelease --title "Data" \
+            --notes "Places around the chargers, rebuilt every week. © OpenStreetMap contributors, ODbL."
+          gh release upload data surroundings.csv.gz --clobber

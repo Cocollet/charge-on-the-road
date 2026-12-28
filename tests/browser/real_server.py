@@ -87,6 +87,7 @@ def create():
     store, state = Store(data / "chargers.sqlite"), os.environ["COTR_TEST_WORLD"]
     store.replace_sites("france", sites, DATA["tariffs"])
     if state != "no-surroundings":
-        store.keep_amenities({s.id: {k: [] for k in KINDS if number(s.id + k, 3) == 0} for s in sites})
+        found = {s.id: {k: [] for k in KINDS if number(s.id + k, 3) == 0} for s in sites}
+        store.replace_surroundings(found, [])
     settings = Settings(data_dir=data, google_key="k", maps_key="demo", skoda_key="k", skoda_vin="V")
     return create_app(settings, httpx.MockTransport(World(state)))
