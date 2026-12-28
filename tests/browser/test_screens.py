@@ -214,6 +214,88 @@ def test_a_typed_battery_goes_back_to_the_car(visit):
     expect(page.locator("#start-with-value")).to_contain_text("82")
 
 
+def swipe(page, x, y, to_x, to_y):
+    finger = page.context.new_cdp_session(page)
+    finger.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+    for i in range(1, 9):
+        at = {"x": x + (to_x - x) * i / 8, "y": y + (to_y - y) * i / 8}
+        finger.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [at]})
+        page.wait_for_timeout(16)
+    finger.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    page.wait_for_timeout(100)
+
+
+SLIDERS = {
+    "#search-open": ("start-with", "arrive-with"),
+    "#settings-open": ("at-stop", "at-end", "charge-to"),
+    "#battery-edit": ("battery-input",),
+}
+
+
+@pytest.mark.parametrize("screen", SLIDERS)
+def test_scrolling_from_a_slider_changes_nothing(visit, screen):
+    page = visit(PHONE | {"viewport": {"width": 360, "height": 640}, "is_mobile": True})
+    page.click(screen)
+    for name in SLIDERS[screen]:
+        slider = page.locator(f"#{name}")
+        slider.scroll_into_view_if_needed()
+        box, output = slider.bounding_box(), page.locator(f"output[for={name}]")
+        before = output.inner_text()
+        for x in (30, 200, 340):
+            swipe(page, x, box["y"] + 22, x, box["y"] - 120)
+            assert output.inner_text() == before
+            slider.scroll_into_view_if_needed()
+            box = slider.bounding_box()
+        swipe(page, 180, box["y"] + 22, 120, box["y"] + 22)  # along it: it does move
+        assert output.inner_text() != before
+
+
+def test_the_battery_shown_is_the_one_of_the_plan(visit):
+    page = visit()
+    search(page)
+    slide(page, "#start-with", 5)
+    page.click("#search-go")
+    page.wait_for_selector("#routes button")
+    expect(page.locator("#battery-value")).to_have_text("5\xa0%")
+    expect(page.locator("#battery-note")).to_have_text("au départ")
+    expect(page.locator("#routes [aria-pressed=true]")).to_contain_text("il faut")
+    page.click("#battery-edit")
+    slide(page, "#battery-input", 90)
+    page.click("#battery-dialog [type=submit]")
+    expect(page.locator("#battery-value")).to_have_text("90\xa0%")
+    expect(page.locator("#routes [aria-pressed=true]")).to_contain_text("arrêt")
+    expect(page.locator("#leave")).to_have_text("Partir")
+
+
+def test_the_home_is_one_touch_away(visit):
+    page = visit()
+    page.click("#search-open")
+    page.click("[data-home=destination]")  # the first time, it asks where
+    expect(page.locator("#destination")).to_have_attribute("placeholder", "Adresse de la maison")
+    page.fill("#destination", "exem")
+    page.click("#places button >> nth=0")
+    expect(page.locator("#destination")).to_have_value("Maison")
+    page.click("#search-go")
+    page.wait_for_selector("#routes button")
+    expect(page.locator("#trip-title")).to_have_text("Maison")
+
+    page.reload()
+    page.click("#search-open")
+    page.click("[data-home=origin]")  # the other way round
+    expect(page.locator("#origin")).to_have_value("Maison")
+    expect(page.locator("#destination")).to_have_value("")
+    page.fill("#destination", "exem")
+    page.click("#places button >> nth=1")
+    page.click("#search-go")
+    page.wait_for_selector("#routes button")
+    expect(page.locator("#trip-note")).to_contain_text("De la maison")
+
+    page.click("#settings-open")
+    expect(page.locator("#home-name")).to_contain_text("Exempleville")
+    page.click("#home-forget")
+    expect(page.locator("#home-name")).to_contain_text("Pas encore choisie")
+
+
 def test_the_other_route_can_be_chosen_and_the_list_waits(visit):
     page = visit()
     plan(page)
