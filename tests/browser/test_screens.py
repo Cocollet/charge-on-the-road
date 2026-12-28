@@ -630,23 +630,22 @@ def test_a_finger_goes_from_one_charger_to_the_next(visit):
     expect(page.locator("#stop-place")).to_have_text(before)
 
 
-def test_choosing_a_route_shows_it_whole(visit):
-    page = visit()
+@pytest.mark.parametrize("device", [PHONE, COMPUTER], ids=["phone", "computer"])
+def test_the_whole_trip_does_not_move_between_routes(visit, device):
+    page = visit(device)
     plan(page)
-    page.click(".pin.planned")
+    ends = "(all) => all.map((end) => Object.values(end.getBoundingClientRect().toJSON()))"
+    first = page.eval_on_selector_all(".pin.end i", ends)
+    for _ in range(2):
+        page.click("#routes [aria-pressed=false]")
+        settle(page)
+        assert page.eval_on_selector_all(".pin.end i", ends) == first
+    page.locator(".pin.planned").first.click()
     page.click("#stop-next")
     expect(page.locator(".map.near")).to_have_count(1)
     page.click("#stop-close")
-    expect(page.locator(".map.near")).to_have_count(0)
-    page.click("#routes [aria-pressed=false]")
     settle(page)
-    for end in page.locator(".pin.end i").all():
-        dot, sheet, top = (
-            end.bounding_box(),
-            page.locator("#sheet").bounding_box(),
-            page.locator(".top").bounding_box(),
-        )
-        assert top["y"] + top["height"] < dot["y"] and dot["y"] + dot["height"] < sheet["y"]
+    assert page.eval_on_selector_all(".pin.end i", ends) == first
 
 
 def test_what_is_around_does_not_wait_for_a_precise_position(visit):
