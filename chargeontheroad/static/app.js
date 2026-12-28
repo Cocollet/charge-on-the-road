@@ -348,7 +348,7 @@ const MISSED_MS = 2 * 60 * 1000;
 async function lookAround() {
   const { reachable, later, order, kept, rows } = view(), chosen = state.settings.around.length > 0;
   const around = [...order.keys(), ...[...reachable, ...later, ...(chosen ? [...kept, ...rows] : [])].map((row) => row.id), state.stop]
-    .filter((id, i, all) => id && all.indexOf(id) === i && !state.amenities.has(id) && !looking.has(id) && Date.now() - (missed.get(id) ?? 0) > MISSED_MS).slice(0, chosen ? 240 : 80);
+    .filter((id, i, all) => id && all.indexOf(id) === i && !state.amenities.has(id) && !looking.has(id) && Date.now() - (missed.get(id) ?? 0) > MISSED_MS);
   for (const id of around) looking.add(id);
   for (let i = 0; i < around.length; i += 80) {
     const ids = around.slice(i, i + 80), first = ids.some((id) => !missed.has(id));
@@ -357,7 +357,7 @@ async function lookAround() {
       for (const [id, found] of Object.entries(amenities)) state.amenities.set(id, found);
     } catch { /* nice to have only */ }
     for (const id of ids) { looking.delete(id); if (state.amenities.has(id)) missed.delete(id); else missed.set(id, Date.now()); }
-    if (chosen && first && state.stop) startTour(); // the filter could not tell before
+    if (first && state.stop && state.settings.around.length) startTour(state.place); // the filter could not tell before
     draw();
   }
 }
@@ -367,7 +367,7 @@ const lookedFor = () => {
   const eat = ["food", "cafe"].filter((symbol) => state.settings.around.includes(symbol));
   return [eat, ...state.settings.around.filter((symbol) => !eat.includes(symbol)).map((symbol) => [symbol])].filter((group) => group.length);
 };
-const unknown = (row) => !state.amenities.has(row.id) && missed.has(row.id);
+const unknown = (row) => !state.amenities.has(row.id) && !looking.has(row.id);
 /** Without an answer, a charger stays, and says so: hidden, it would only seem to be missing. */
 const suits = (row) => unknown(row) || lookedFor().every((group) => AMENITIES.some(([kind, of]) => group.includes(of) && state.amenities.get(row.id)?.[kind]));
 /** The same in words: « Restauration, café ou boulangerie + toilettes ». */
@@ -1183,12 +1183,13 @@ function choices(found) {
   return found.rows.filter((row) => state.tour.includes(row.id)).map((row) => met.get(row.id) ?? row).sort((a, b) => a.meters - b.meters);
 }
 
-/** Settles them, for the charger opened: the other choices for the same stop, else all those of the map. */
-function startTour() {
+/** Settles them, for the charger opened: the other choices for the same stop, else all those of the map.
+    `place`: the stop that was being chosen, kept when a filter changes. */
+function startTour(place = null) {
   Object.assign(state, { place: null, tour: [] });
   if (!state.stop) return;
   const found = view();
-  state.place = placeOf(state.stop, found);
+  state.place = place && found.instead(place).some((row) => row.id === state.stop) ? place : placeOf(state.stop, found);
   state.tour = (state.place ? found.instead(state.place) : onMap(found)).map((row) => row.id);
 }
 
@@ -1386,7 +1387,7 @@ async function readShared() {
 function set(name, value) {
   state.settings[name] = value;
   save("settings", state.settings);
-  if (state.trip && state.stop) startTour();
+  if (state.trip && state.stop) startTour(state.place);
 }
 
 function pressed(box, name, action) {

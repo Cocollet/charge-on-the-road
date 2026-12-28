@@ -372,6 +372,14 @@ def test_what_is_around_does_not_need_a_trip(client):
     assert client.post("/api/amenities", json={"ids": ["unknown"]}).json() == {"amenities": {}}
 
 
+def test_what_is_around_comes_from_what_was_read(client, tmp_path, outside):
+    Store(tmp_path / "chargers.sqlite").keep_amenities({"early": {"food": ["Le Snack"]}})
+    answer = client.post("/api/amenities", json={"ids": ["early", "late"]}).json()
+
+    assert answer == {"amenities": {"early": {"food": ["Le Snack"]}}}
+    assert outside.requests == []  # nobody learns what is being looked at
+
+
 def test_every_file_kept_offline_exists(client):
     script = client.get("/sw.js").text
     shell = script.split("const SHELL = [")[1].split("]")[0]

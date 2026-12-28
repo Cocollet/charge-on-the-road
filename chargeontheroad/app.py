@@ -28,7 +28,7 @@ from . import demo, trip, weather
 from .config import Settings
 from .google import Google, GoogleError, Route
 from .osrm import Osrm
-from .sources.amenities import Amenities
+from .sources.amenities import Surroundings
 from .sources.availability import Availability
 from .store import Store
 from .tariffs import Price
@@ -110,19 +110,20 @@ def create_app(
         vehicle = Skoda(client, settings.skoda_key, settings.skoda_vin)
     detours, trips = trip.DetourCache(), trip.Trips()
     osrm = None if settings.demo else Osrm(client, AGENT)
-    amenities, availability = Amenities(client, AGENT), Availability(client, AGENT)
+    availability = Availability(client, AGENT)
     if settings.demo:
         demo.fill(store)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        updater = None
+        readers = []
         if not settings.demo and transport is None:
-            updater = Updater(settings, store)
-            updater.start()
+            readers = [Updater(settings, store), Surroundings(store, AGENT)]
+        for reader in readers:
+            reader.start()
         yield
-        if updater:
-            updater.stop()
+        for reader in readers:
+            reader.stop()
         await client.aclose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -281,9 +282,10 @@ def create_app(
 
     @app.post("/api/amenities")
     async def places_around(query: SitesRequest) -> dict:
-        """What there is around these chargers."""
-        sites = [site for _, site in store.sites(query.ids)]
-        return {"amenities": demo.amenities(sites) if settings.demo else await amenities.around(sites)}
+        """What there is around these chargers, for those already read."""
+        if settings.demo:
+            return {"amenities": demo.amenities([site for _, site in store.sites(query.ids)])}
+        return {"amenities": store.amenities(query.ids)}
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
