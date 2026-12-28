@@ -25,7 +25,7 @@ CACHE_SECONDS = 6 * 3600
 PARALLEL_REQUESTS = 20
 MAX_NEW_DETOURS = 60  # per request
 SUSPECT_S = 240  # a charger along the motorway should not cost more: measured a second time
-BESIDE_M = 300
+BESIDE_M = 600
 AREA_NAME = re.compile(r"\baire\s+(d[eu']|des|sur|autoroute)|\bairede", re.IGNORECASE)
 PARIS = ZoneInfo("Europe/Paris")
 KEPT_TRIPS = 20
@@ -212,43 +212,48 @@ async def measure_detours(
     directs: dict[tuple, asyncio.Task] = {}
     errors: list[GoogleError] = []
 
-    async def ask(start: Point, stop: Point | None, end: Point, stopover: bool = False) -> float | None:
+    async def ask(start: Point, stop: Point | None, end: Point, headings=None) -> float | None:
         async with slots:
             if errors:
                 return None
             try:
-                return await google.seconds_via(start, stop, end, stopover)
+                return await google.seconds_via(start, stop, end, headings)
             except GoogleError as error:
                 errors.append(error)
                 return None
 
-    async def direct(start: Point, end: Point, key: tuple) -> float | None:
+    async def direct(start: Point, end: Point, key: tuple, headings=None) -> float | None:
         known = cache.get(key)
         if known is not None:
             return known
-        seconds = await ask(start, None, end)
+        seconds = await ask(start, None, end, headings)
         if seconds is not None:
             cache.put(key, seconds)
         return seconds
 
     async def measure(c: Candidate, key: tuple) -> None:
         first = max(0, int((c.along_m - MARGIN_M) // SEGMENT_M))
-        start = route.line.at(first * SEGMENT_M)
-        end = route.line.at(min(route.line.length_m, (first + 3) * SEGMENT_M))
+        ends_m = first * SEGMENT_M, min(route.line.length_m, (first + 3) * SEGMENT_M)
+        start, end = (route.line.at(m) for m in ends_m)
         if distance_m(start, end) < 50:
             return
-        shared = ("direct", *(round(v, 3) for v in (*start, *end)), *key[1:])
-        if shared not in directs:
-            directs[shared] = asyncio.create_task(direct(start, end, shared))
         stop = (c.site.lat, c.site.lng)
-        via, without = await asyncio.gather(ask(start, stop, end), directs[shared])
-        if via is None or without is None:
+
+        async def extra(headings: tuple[int, int] | None = None) -> float | None:
+            shared = ("direct", headings, *(round(v, 3) for v in (*start, *end)), *key[1:])
+            if shared not in directs:
+                directs[shared] = asyncio.create_task(direct(start, end, shared, headings))
+            via, without = await asyncio.gather(ask(start, stop, end, headings), directs[shared])
+            return None if via is None or without is None else max(0.0, via - without)
+
+        detour = await extra()
+        if detour is None:
             return
-        if via - without > SUSPECT_S and (c.on_service_area or c.offset_m <= BESIDE_M):
-            # Google may have placed the charger on the opposite carriageway
-            again = await ask(start, stop, end, stopover=True)
-            via = min(via, again) if again is not None else via
-        cache.put(key, max(0.0, via - without))
+        if detour > SUSPECT_S and (c.on_service_area or c.offset_m <= BESIDE_M):
+            # Google may have placed the charger, or an end, on the opposite carriageway or an inner road
+            again = await extra(tuple(_heading(route, m, 100) for m in ends_m))
+            detour = min(detour, again) if again is not None else detour
+        cache.put(key, detour)
 
     tasks = []
     wanted = set(ids)
@@ -262,5 +267,8 @@ async def measure_detours(
 
 def _direction(route: Route, along_m: float) -> tuple[int]:
     """Eighth of the compass the route follows there: the way back has other detours."""
-    heading = bearing(route.line.at(along_m - 500), route.line.at(along_m + 500))
-    return (round(heading / 45) % 8,)
+    return (round(_heading(route, along_m) / 45) % 8,)
+
+
+def _heading(route: Route, along_m: float, reach_m: float = 500) -> int:
+    return round(bearing(route.line.at(along_m - reach_m), route.line.at(along_m + reach_m))) % 360

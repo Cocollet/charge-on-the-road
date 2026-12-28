@@ -98,23 +98,26 @@ class Google:
         return [parse_route(r) for r in routes]
 
     async def seconds_via(
-        self, start: Point, stop: Point | None, end: Point, stopover: bool = False
+        self, start: Point, stop: Point | None, end: Point, headings: tuple[int, int] | None = None
     ) -> float | None:
         """Driving time start → end, through the stop if any, without traffic; None if there is no route.
-        `stopover` places the stop on a road where a car can stop, never on the motorway itself."""
+        `headings`, at both ends: on the carriageway followed, and the stop on a road where a car can stop,
+        never on the motorway itself. Dearer."""
         if time.monotonic() < self._paused_until:
             raise GoogleError(REFUSALS["RATE_LIMIT_EXCEEDED"])
-        waypoint = _waypoint(stop) if stop else None
-        if waypoint and stopover:
-            waypoint["vehicleStopover"] = True
+        waypoint, origin, destination = _waypoint(stop) if stop else None, _waypoint(start), _waypoint(end)
+        if headings:
+            origin["location"]["heading"], destination["location"]["heading"] = headings
+            if waypoint:
+                waypoint["vehicleStopover"] = True
         body = {
-            "origin": _waypoint(start),
-            "destination": _waypoint(end),
+            "origin": origin,
+            "destination": destination,
             "intermediates": [waypoint] if waypoint else [],
             "travelMode": "DRIVE",
             "routingPreference": "TRAFFIC_UNAWARE",
         }
-        data = await self._post(ROUTES_URL, body, "routes.duration", *self._tier(stopover))
+        data = await self._post(ROUTES_URL, body, "routes.duration", *self._tier(headings is not None))
         routes = data.get("routes")
         return _seconds(routes[0].get("duration")) if routes else None
 

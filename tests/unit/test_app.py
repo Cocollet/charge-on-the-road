@@ -156,8 +156,16 @@ def test_measures_the_detours_of_one_route(client):
     assert measured(client) == {"detours": {"early": 90, "wrong-side": 1590, "late": 90}, "problem": None}
 
 
-def test_a_charger_placed_on_the_other_carriageway_is_measured_again(client):
-    assert measured(client)["detours"]["early"] == 90
+def test_a_charger_placed_on_the_other_carriageway_is_measured_again(client, outside):
+    assert measured(client, "early")["detours"] == {"early": 90}
+
+    bodies = [json.loads(r.content) for r in outside.requests if r.url.host == "routes.googleapis.com"]
+    again = [b for b in bodies if b["origin"].get("location", {}).get("heading") is not None]
+    # with the direction of travel at both ends, for the way with the stop and for the one without it
+    assert [[b[end]["location"]["heading"] for end in ("origin", "destination")] for b in again] == [
+        [0, 0]
+    ] * 2
+    assert sorted(len(b["intermediates"]) for b in again) == [0, 1]
 
 
 def test_a_forgotten_trip_is_asked_again(client):
