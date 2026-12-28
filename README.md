@@ -27,6 +27,7 @@ The interface is in French. France and Switzerland for now, because their data i
 | Names of cities | [GeoNames](https://www.geonames.org/) | CC BY 4.0 |
 | Motorway service areas, food, toilets and shops nearby | [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors | ODbL |
 | Temperature | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0 |
+| Long detours, checked | [OSRM](https://project-osrm.org/), server of [FOSSGIS](https://routing.openstreetmap.de/about.html) | ODbL, one request a second at most |
 | Route, traffic, detours, place search | Google Maps Platform, with your own key | Google terms |
 | Battery level (optional) | Škoda public API, with your own key | Škoda terms |
 

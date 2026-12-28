@@ -97,33 +97,20 @@ class Google:
             raise GoogleError("Aucun itinéraire trouvé vers cette destination.")
         return [parse_route(r) for r in routes]
 
-    async def seconds_via(
-        self, start: Point, stop: Point | None, end: Point, headings: tuple[int, int] | None = None
-    ) -> float | None:
-        """Driving time start → end, through the stop if any, without traffic; None if there is no route.
-        `headings`, at both ends: on the carriageway followed, and the stop on a road where a car can stop,
-        never on the motorway itself. Dearer."""
+    async def seconds_via(self, start: Point, stop: Point | None, end: Point) -> float | None:
+        """Driving time start → end, through the stop if any, without traffic; None if there is no route."""
         if time.monotonic() < self._paused_until:
             raise GoogleError(REFUSALS["RATE_LIMIT_EXCEEDED"])
-        waypoint, origin, destination = _waypoint(stop) if stop else None, _waypoint(start), _waypoint(end)
-        if headings:
-            origin["location"]["heading"], destination["location"]["heading"] = headings
-            if waypoint:
-                waypoint["vehicleStopover"] = True
         body = {
-            "origin": origin,
-            "destination": destination,
-            "intermediates": [waypoint] if waypoint else [],
+            "origin": _waypoint(start),
+            "destination": _waypoint(end),
+            "intermediates": [_waypoint(stop)] if stop else [],
             "travelMode": "DRIVE",
             "routingPreference": "TRAFFIC_UNAWARE",
         }
-        data = await self._post(ROUTES_URL, body, "routes.duration", *self._tier(headings is not None))
+        data = await self._post(ROUTES_URL, body, "routes.duration", "basic", self._max_basic)
         routes = data.get("routes")
         return _seconds(routes[0].get("duration")) if routes else None
-
-    def _tier(self, advanced: bool) -> tuple[str, int]:
-        """Options of a waypoint may be billed as an advanced request: counted as such, to be safe."""
-        return ("traffic", self._max_traffic) if advanced else ("basic", self._max_basic)
 
     async def places(self, text: str, near: Point | None, session: str) -> list[Place]:
         body: dict = {"input": text, "languageCode": "fr", "sessionToken": session}

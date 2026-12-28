@@ -27,6 +27,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 from . import demo, trip, weather
 from .config import Settings
 from .google import Google, GoogleError, Route
+from .osrm import Osrm
 from .sources.amenities import Amenities
 from .sources.availability import Availability
 from .store import Store
@@ -108,6 +109,7 @@ def create_app(
     if settings.skoda_key and settings.skoda_vin:
         vehicle = Skoda(client, settings.skoda_key, settings.skoda_vin)
     detours, trips = trip.DetourCache(), trip.Trips()
+    osrm = None if settings.demo else Osrm(client, AGENT)
     amenities, availability = Amenities(client, AGENT), Availability(client, AGENT)
     if settings.demo:
         demo.fill(store)
@@ -263,7 +265,7 @@ def create_app(
         if planned is None:
             return JSONResponse({"error": "Trajet à recalculer."}, status_code=404)
         source = demo if settings.demo else google
-        problem = await trip.measure_detours(planned, index, query.ids, source, detours)
+        problem = await trip.measure_detours(planned, index, query.ids, source, detours, osrm)
         found = {
             s.id: round(s.detour_seconds) for s in trip.stops(planned, index, store, detours) if s.measured
         }

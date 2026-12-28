@@ -40,7 +40,7 @@ class Outside:
 
     def __init__(self):
         self.requests = []
-        self.google_status = 200
+        self.google_status = self.osrm_status = 200
         self.details = []
 
     def __call__(self, request):
@@ -62,8 +62,8 @@ class Outside:
                 return httpx.Response(200, json={"routes": [{**route, "description": "A1"}, other]})
             stops = body["intermediates"]
             lng = round(stops[0]["location"]["latLng"]["longitude"], 3) if stops else None
-            # 5.0015 is placed on the other carriageway unless the request asks for a place to stop
-            wrong_side = lng == 5.004 or (lng == 5.002 and "vehicleStopover" not in stops[0])
+            # 5.002 is badly placed by Google, 5.004 really is on the other carriageway
+            wrong_side = lng in (5.002, 5.004)
             return httpx.Response(
                 200, json={"routes": [{"duration": f"{400 + 90 * len(stops) + 1500 * bool(wrong_side)}s"}]}
             )
@@ -78,6 +78,18 @@ class Outside:
         if host == "api.open-meteo.com":
             return httpx.Response(
                 200, json={"current": {"temperature_2m": 20.0}, "hourly": {"temperature_2m": [20.0]}}
+            )
+        if host == "router.project-osrm.org":
+            if self.osrm_status != 200:
+                return httpx.Response(self.osrm_status)
+            points = [tuple(map(float, p.split(","))) for p in request.url.path.split("/")[-1].split(";")]
+            cost = {5.002: 45, 5.004: 700}  # on the way there, and again on the way back
+            seconds = [
+                [abs(a[1] - b[1]) * 4000 + cost.get(a[0], 0) + cost.get(b[0], 0) for b in points]
+                for a in points
+            ]
+            return httpx.Response(
+                200, json={"durations": seconds, "sources": [{"distance": 5}] * len(points)}
             )
         if host == "proxy.transport.data.gouv.fr":
             return httpx.Response(503)
@@ -115,6 +127,7 @@ def client(tmp_path, outside):
                 ),
                 Site("wrong-side", "Aire d'en face", "Fastned", 46.6, 5.004, [Group(300, 4)]),
                 Site("slow", "Parking", "Lidl", 46.5, 5.0, [Group(60, 2)]),
+                Site("home", "Départ", "Lidl", 46.03, 5.002, [Group(60, 2)]),
                 Site("far", "Ailleurs", "Tesla", 46.5, 5.3, [Group(250, 8)]),
             ],
             {"1": price},
@@ -153,19 +166,29 @@ def test_measures_the_detours_of_one_route(client):
     )
     assert early["alongM"] == pytest.approx(44478, abs=50)
 
-    assert measured(client) == {"detours": {"early": 90, "wrong-side": 1590, "late": 90}, "problem": None}
+    assert measured(client) == {"detours": {"early": 90, "wrong-side": 1400, "late": 90}, "problem": None}
 
 
-def test_a_charger_placed_on_the_other_carriageway_is_measured_again(client, outside):
-    assert measured(client, "early")["detours"] == {"early": 90}
+def test_a_long_detour_gets_a_second_opinion(client, outside):
+    detours = measured(client)["detours"]
+    assert (round(detours["early"]), round(detours["wrong-side"])) == (90, 1400)
 
-    bodies = [json.loads(r.content) for r in outside.requests if r.url.host == "routes.googleapis.com"]
-    again = [b for b in bodies if b["origin"].get("location", {}).get("heading") is not None]
-    # with the direction of travel at both ends, for the way with the stop and for the one without it
-    assert [[b[end]["location"]["heading"] for end in ("origin", "destination")] for b in again] == [
-        [0, 0]
-    ] * 2
-    assert sorted(len(b["intermediates"]) for b in again) == [0, 1]
+    [request] = [r for r in outside.requests if r.url.host == "router.project-osrm.org"]  # one for both
+    assert request.headers["user-agent"].startswith("charge-on-the-road")
+    assert set(request.url.params["bearings"].split(";")) == {"0,45", "0,180"}
+
+
+def test_both_ends_of_the_trip_stay_out_of_the_second_opinion(client, outside):
+    trip = plan(client, minPowerKw=50).json()
+    client.post(f"/api/trip/{trip['id']}/0", json={"ids": ["home", "early"]})
+
+    asked = [str(r.url) for r in outside.requests if r.url.host == "router.project-osrm.org"]
+    assert len(asked) == 1 and "46.000000" not in asked[0] and "46.030000" not in asked[0]
+
+
+def test_without_second_opinion_the_first_one_stays(client, outside):
+    outside.osrm_status = 503
+    assert measured(client)["detours"]["early"] == 1590
 
 
 def test_a_forgotten_trip_is_asked_again(client):
