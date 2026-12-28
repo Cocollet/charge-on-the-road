@@ -80,6 +80,7 @@ Google Cloud console too: that is the only real limit.
 
 ```sh
 uv run pytest && node --test tests/js/*.mjs
+uv run --group browser pytest tests/browser -n auto   # the screens, in Chrome
 uv run ruff check . && uv run ruff format --check .
 ```
 
