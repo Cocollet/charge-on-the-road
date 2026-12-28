@@ -45,6 +45,7 @@ const state = {
   window: null, // {from, to}: what the list shows around that time, in ms
   stop: null, // id of the charger opened
   place: null, // number of the stop of the plan it could replace: the arrows go through these chargers only
+  tour: [], // their ids, settled when the first one is opened: an exact detour read on the way takes none out
   find: "",
   status: new Map(), // free points, by charger
   amenities: new Map(),
@@ -352,14 +353,23 @@ async function lookAround() {
     try {
       const { amenities } = await api("/api/amenities", { ids });
       for (const [id, found] of Object.entries(amenities)) state.amenities.set(id, found);
+      // The filter could not tell before
+      if (chosen && state.stop && Object.keys(amenities).length) startTour();
     } catch { /* nice to have only */ }
     for (const id of ids) looking.delete(id);
     draw();
   }
 }
 
-/** Has around it all that the person looks for. */
-const suits = (row) => state.settings.around.every((symbol) => AMENITIES.some(([kind, of]) => of === symbol && state.amenities.get(row.id)?.[kind]));
+/** What the person looks for, as groups: one of each is enough. A meal or a coffee is the same need. */
+const lookedFor = () => {
+  const eat = ["food", "cafe"].filter((symbol) => state.settings.around.includes(symbol));
+  return [eat, ...state.settings.around.filter((symbol) => !eat.includes(symbol)).map((symbol) => [symbol])].filter((group) => group.length);
+};
+const suits = (row) => lookedFor().every((group) => AMENITIES.some(([kind, of]) => group.includes(of) && state.amenities.get(row.id)?.[kind]));
+/** The same in words: « Restauration, café ou boulangerie + toilettes ». */
+const lookedForText = () => lookedFor().map((group) => group.map((symbol) => AROUND_CHOICES.find(([of]) => of === symbol)[1].toLowerCase()).join(", ")).join(" + ")
+  .replace(/^./, (letter) => letter.toUpperCase());
 
 /** Free points: for the stops planned first, then the others in the order they are met. */
 async function readStatus() {
@@ -527,10 +537,11 @@ function view(index = state.route, mine = state.mine) {
       : whyNoPlan(all.filter(usable), left, level, per100, levels);
   const seconds = r.seconds === null ? null : r.seconds - secondsAt(r.profile, alongM); // driving only, without the stops
   /** The other choices for one stop of the plan, as they are met after the stops before it only. */
-  const instead = (number) => {
+  const instead = (number, ids = null) => {
     if (!plan?.stops[number - 1]) return [];
     const met = afterPlan(all, { stops: plan.stops.slice(0, number - 1) }, per100, start)
-      .filter((row) => order.has(row.id) || row.id === state.stop || (row.detourSeconds <= maxDetourMin * 60 + 30 && suits(row)));
+      .filter((row) => (ids ? ids.includes(row.id) : order.has(row.id) || row.id === state.stop || (row.detourSeconds <= maxDetourMin * 60 + 30 && suits(row))));
+    if (ids) return met.map((row) => ({ ...row, instead: number }));
     return insteadOf(number, met, plan, left, level, per100, levels)
       .filter((row) => order.has(row.id) || (row.recharged ?? row.arrival) <= chargeTo - 20).map((row) => ({ ...row, instead: number }));
   };
@@ -630,7 +641,8 @@ function draw() {
   const looked = AROUND_CHOICES.filter(([symbol]) => settings.around.includes(symbol));
   sync($("around-open"), (looked.length ? looked : [["cafe"]]).map(([symbol]) => icon(symbol)));
   $("around-open").classList.toggle("on", looked.length > 0);
-  $("around-open").setAttribute("aria-label", `Commodités : ${looked.map(([, label]) => label.toLowerCase()).join(", ") || "toutes les bornes"}`);
+  $("around-open").setAttribute("aria-label", `Commodités : ${lookedForText() || "toutes les bornes"}`);
+  $("around-text").textContent = lookedForText() || "Toutes les bornes";
   $("max-detour").value = settings.maxDetourMin;
   $("battery-value").textContent = level ? `${level.estimated ? "~" : ""}${percent(level.percent)}` : "? %";
   $("battery-icon").setAttribute("href", level?.source === "car" ? "#icon-car" : "#icon-hand");
@@ -892,7 +904,7 @@ function pick(id, stepping = false) {
   const find = () => list.querySelector(`[data-stop="${CSS.escape(id)}"]`), top = () => find()?.getBoundingClientRect().top ?? 0;
   const before = top();
   state.stop = opening ? id : null;
-  if (!opening) state.place = null; else if (!stepping) state.place = placeOf(id);
+  if (!stepping) startTour();
   draw();
   if (opening) measure([id]);
   if (opening && map && !$("stop-sheet").hidden) map.reveal(id, framing());
@@ -1155,19 +1167,29 @@ window.addEventListener("online", () => { if (!map) startMap(); refreshIfNeeded(
 /** The chargers on the map, in the order they are met: those of the list, the plan, and the one opened. */
 const onMap = (found) => {
   const listed = new Set([...found.reachable, ...found.later].map((row) => row.id));
-  return [...found.reachable, ...found.later, ...found.rows.filter((row) => !listed.has(row.id) && (row.id === state.stop || found.order.has(row.id)))]
+  return [...found.reachable, ...found.later, ...found.rows.filter((row) => !listed.has(row.id) && ((state.stop && state.tour.includes(row.id)) || row.id === state.stop || found.order.has(row.id)))]
     .sort((a, b) => a.meters - b.meters);
 };
 
-/** Those that the arrows go through: the other choices for the same stop. */
+/** Those that the arrows go through, in the order they are met. */
 function choices(found) {
-  const others = state.place ? found.instead(state.place) : [];
-  return others.some((row) => row.id === state.stop) ? others : onMap(found);
+  if (!state.tour.includes(state.stop)) return onMap(found);
+  const met = new Map((state.place ? found.instead(state.place, state.tour) : []).map((row) => [row.id, row]));
+  return found.rows.filter((row) => state.tour.includes(row.id)).map((row) => met.get(row.id) ?? row).sort((a, b) => a.meters - b.meters);
+}
+
+/** Settles them, for the charger opened: the other choices for the same stop, else all those of the map. */
+function startTour() {
+  Object.assign(state, { place: null, tour: [] });
+  if (!state.stop) return;
+  const found = view();
+  state.place = placeOf(state.stop, found);
+  state.tour = (state.place ? found.instead(state.place) : onMap(found)).map((row) => row.id);
 }
 
 /** The stop of the plan that a charger is, or could replace: the closest one. */
-function placeOf(id) {
-  const found = view(), stops = found.plan?.stops ?? [], row = found.rows.find((r) => r.id === id);
+function placeOf(id, found) {
+  const stops = found.plan?.stops ?? [], row = found.rows.find((r) => r.id === id);
   if (!row) return null;
   return found.order.get(id)?.number ?? stops.map((stop, i) => ({ number: i + 1, far: Math.abs(stop.meters - row.meters) }))
     .sort((a, b) => a.far - b.far).find(({ number }) => found.instead(number).some((r) => r.id === id))?.number ?? null;
@@ -1359,6 +1381,7 @@ async function readShared() {
 function set(name, value) {
   state.settings[name] = value;
   save("settings", state.settings);
+  if (state.trip && state.stop) startTour();
 }
 
 function pressed(box, name, action) {

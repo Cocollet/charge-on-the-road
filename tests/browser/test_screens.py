@@ -479,6 +479,38 @@ def test_only_the_chargers_with_what_is_looked_for(visit):
     expect(page.locator("#stops li")).to_have_count(every)
 
 
+def test_a_meal_or_a_coffee_is_enough(visit):
+    page = visit()
+    page.route(
+        "**/api/amenities",
+        lambda route: route.fulfill(
+            json={
+                "amenities": {
+                    site: [{"food": []}, {"bakery": [], "toilets": []}, {"toilets": []}, {}][i % 4]
+                    for i, site in enumerate(sorted(route.request.post_data_json["ids"]))
+                }
+            }
+        ),
+    )
+    drive(page)
+    page.select_option("#stop-in", "180")
+    while page.locator("#earlier").is_visible():
+        page.click("#earlier")
+    page.click("#around-open")
+    for choice in ("Restauration", "Café ou boulangerie"):
+        page.click(f"#around-choices >> text={choice}")
+    expect(page.locator("#around-text")).to_have_text("Restauration, café ou boulangerie")
+    icons = [
+        {*row.locator("use").evaluate_all("(all) => all.map((use) => use.getAttribute('href'))")}
+        for row in page.locator("#stops li").all()
+    ]
+    assert len(icons) > 1 and all(shown & {"#icon-food", "#icon-cafe"} for shown in icons)
+    page.click("#around-choices >> text=Toilettes")
+    expect(page.locator("#around-text")).to_have_text("Restauration, café ou boulangerie + toilettes")
+    for row in page.locator("#stops li").all():
+        expect(row.locator("use[href='#icon-toilets']")).to_have_count(1)
+
+
 @pytest.mark.parametrize("device", [PHONE, COMPUTER], ids=["phone", "computer"])
 def test_the_map_goes_from_one_charger_to_the_next(visit, device):
     page = visit(device)
@@ -546,6 +578,32 @@ def test_the_arrows_stay_on_the_same_stop(visit):
         assert stops[: number - 1] + stops[number:] == advised[: number - 1] + advised[number:]
         page.click("text=Revenir aux arrêts conseillés")
         settle(page)
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_the_exact_detours_never_shorten_the_choices(visit, tmp_path, number):
+    server, address = serve(ROOT, tmp_path)  # its own: a detour is measured once for all
+    page = visit(COMPUTER, at=address)
+    held = []
+    page.route(re.compile(r"/api/trip/\w+/\d"), held.append)
+    plan(page)
+    page.locator(".pin.planned", has_text=re.compile(f"^{number} ·")).click()
+    total = page.inner_text("#stop-place").split()[-1]
+    assert held
+    page.route(re.compile(r"/api/trip/\w+/\d"), lambda route: route.continue_())
+    for route in held:
+        route.continue_()  # one of them turns out to be nine minutes away
+    settle(page)
+    places = {page.inner_text("#stop-place")}
+    for way in ("previous", "next"):
+        while page.locator(f"#stop-{way}").is_enabled():
+            page.click(f"#stop-{way}")
+            settle(page)
+            places.add(page.inner_text("#stop-place"))
+    page.close()
+    server.kill()
+    assert {place.split()[-1] for place in places} == {total}
+    assert len(places) == int(total)
 
 
 def test_a_finger_goes_from_one_charger_to_the_next(visit):
@@ -678,6 +736,7 @@ def test_a_new_version_needs_one_reload_only(visit, tmp_path):
         script.write_text(script.read_text().replace("'new'", "'newer'"))
         page.reload()
         page.wait_for_selector("body[data-version=newer]")
+        page.close()  # before its server
     finally:
         server.kill()
 
